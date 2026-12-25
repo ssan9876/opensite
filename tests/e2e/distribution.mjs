@@ -2,13 +2,14 @@
 // LINUX_DP=<user;password;ssh port> installs one over SSH on 127.0.0.1 as seen from the site server (tests/lab/linux-site.sh).
 // WINDOWS_DP=<user;password;winrm port> does the same over WinRM (tests/lab/fake-winrm.py <port> as-admin), and runs the program from here.
 import assert from 'node:assert/strict'
+import { software } from './software.mjs'
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
 
 const wait = ms => new Promise(r => setTimeout(r, ms))
-export async function distribution({ page, tree, ribbon, dialog, fill, click, shot, work }) {
+export async function distribution({ page, tree, ribbon, dialog, fill, click, shot, work, agent }) {
   const node = name => tree.getByRole('button', { name, exact: true }).click(), row = name => page.getByRole('row', { name }), tab = name => page.getByRole('tab', { name }).click()
   const wizard = dialog.locator('.wizard'), pick = (label, v) => dialog.getByLabel(label, { exact: true }).selectOption(v), next = () => click('Next >', wizard), long = { timeout: 120000 }
   const source = `${work}/package`; rmSync(source, { recursive: true, force: true }); mkdirSync(`${source}/files`, { recursive: true })
@@ -69,12 +70,13 @@ export async function distribution({ page, tree, ribbon, dialog, fill, click, sh
       dp = spawn(process.env.WINDOWS_DP_EXE, ['run'], { env: { ...process.env, OPENSITE_DP_DATA: process.env.WINDOWS_DP_DATA }, stdio: 'ignore' })
       await tab('Summary'); await page.getByText(/^2, /).waitFor(long); await tab('Content Status'); await row(new RegExp(`Lab Tool.*${total} of ${total}`)).waitFor(long); await shot('package-updated')
     }
+    if (agent) await software({ page, tree, ribbon, dialog, fill, click, shot, work, dp: dp && hostname() })
     await node('Administration'); await node('Boundary Groups'); await click('Create Boundary Group', ribbon); await fill('Name', 'Branch office', dialog); await fill('IP addresses', '10.9.0.0/33', dialog); await click('Create', dialog); await dialog.getByText(/is not a subnet like/).waitFor()
     await fill('IP addresses', '10.9.0.0/24\n10.9.1.5-10.9.1.20', dialog); if (process.env.LINUX_DP) await dialog.getByLabel('127.0.0.1').check(); await dialog.getByLabel(/also use the default/).uncheck(); await shot('boundary-group'); await click('Create', dialog); await row(/Branch office/).waitFor()
     await click('Find for Computer', ribbon); await fill("Computer's IP address", '10.9.1.7', dialog); await dialog.getByLabel('For package').selectOption({ index: 1 }); await click('Find', dialog)
     await dialog.getByText(process.env.LINUX_DP ? /127\.0\.0\.1.*from Branch office/ : /None\. No distribution point/).waitFor(); await shot('locate'); await click('Close', dialog.locator('footer'))
     await node('Sites'); await click('Content Sources', ribbon); await dialog.getByText(/Always allowed/).waitFor(); await fill('More folders', '/no/such/folder', dialog); await click('OK', dialog); await dialog.getByRole('alert').waitFor(); await shot('content-sources'); await click('Cancel', dialog)
-    await node('Monitoring'); await node('Distribution Status'); await row(/Lab Tool.*Complete/).click(); await page.getByRole('table', { name: 'Distribution point' }).waitFor(); await shot('distribution-status')
+    await node('Monitoring'); await node('Distribution Status'); await row(/Lab Tool.*Complete/).first().click(); await page.getByRole('table', { name: 'Distribution point' }).waitFor(); await shot('distribution-status')
     await node('Remote Installations'); if (process.env.LINUX_DP) { await row(/127\.0\.0\.1.*Succeeded/).click(); assert(!/token [0-9a-f]{20}/.test(await page.locator('pre.log').innerText())); await shot('remote-installs') }
     if (process.env.WINDOWS_DP) {
       const [user, , port] = process.env.WINDOWS_DP.split(';')
@@ -82,6 +84,12 @@ export async function distribution({ page, tree, ribbon, dialog, fill, click, sh
       await node('Monitoring'); await node('Remote Installations'); await row(/127\.0\.0\.1 Agent Failed/).click(long); await page.getByText(/password was not accepted/).waitFor()
     }
     await node('Software Library'); await node('Packages'); await row(/Lab Tool/).click(); await click('Delete', ribbon); await click('Delete', dialog.locator('footer')); await row(/Lab Tool/).waitFor({ state: 'detached' })
+    if (agent) {
+      const drop = async () => { await click('Delete', ribbon); await click('Delete', dialog.locator('footer')) }
+      await node('Applications'); await row(/Lab Tool/).click(); await drop(); await dialog.getByRole('alert').waitFor(); await click('Cancel', dialog) // still deployed
+      await node('Monitoring'); await node('Deployments'); await row(/Lab Tool/).click(); await drop(); await row(/Lab Tool/).waitFor({ state: 'detached' })
+      await node('Software Library'); await node('Applications'); await row(/Lab Tool/).click(); await drop(); await row(/Lab Tool/).waitFor({ state: 'detached' })
+    }
     if (dp) { for (let i = 0; i < 60 && readdirSync(`${folder}/content/store`, { recursive: true }).some(f => /[0-9a-f]{64}/.test(f)); i++) await wait(500); assert(!readdirSync(`${folder}/content/store`, { recursive: true }).some(f => /[0-9a-f]{64}/.test(f)), 'deleted content must leave the distribution point') }
   } finally { dp?.kill(); if (dp) rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }) }
 }

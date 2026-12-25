@@ -6,6 +6,8 @@ cd "$(dirname "$0")/.."
 R=("$@"); [ ${#R[@]} -gt 0 ] || R=(win-x64 win-arm64 linux-x64 linux-arm64)
 (cd src/console && npm ci --silent && npm run build)
 # The agents and distribution points go inside every server build, because the server hands them out
+rm -rf src/OpenSite.Agent/center; dotnet build src/OpenSite.SoftwareCenter -c Release -o artifacts/center --nologo -v q
+mkdir -p src/OpenSite.Agent/center; mv artifacts/center/OpenSiteSoftwareCenter.exe src/OpenSite.Agent/center/; rm -rf artifacts/center
 rm -rf src/OpenSite.Server/agent; mkdir -p src/OpenSite.Server/agent
 for a in x64 arm64; do
   dotnet publish src/OpenSite.Agent -c Release -r "win-$a" -o "artifacts/agent-$a" --nologo -v q

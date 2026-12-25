@@ -7,8 +7,9 @@ using System.Text.Json;
 using OpenSite.Agent;
 using OpenSite.Protocol;
 
-const string Service = "OpenSiteAgent";
+const string Service = "OpenSiteAgent", RunKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", RunName = "OpenSite Software Center";
 var target = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "OpenSite Agent", "opensite-agent.exe");
+var center = Path.Combine(Path.GetDirectoryName(target)!, "OpenSiteSoftwareCenter.exe");
 string? Option(string name) => Array.IndexOf(args, name) is >= 0 and var i && i + 1 < args.Length ? args[i + 1] : null;
 
 try
@@ -69,6 +70,44 @@ void Stop()
             try { if (string.Equals(p.MainModule?.FileName, target, StringComparison.OrdinalIgnoreCase)) p.WaitForExit(30000); } catch (Exception e) when (e is Win32Exception or InvalidOperationException) { }
 }
 
+static void Start(string file, string argument)
+{
+    using var p = Process.Start(new ProcessStartInfo(file, argument) { UseShellExecute = false, CreateNoWindow = true })!;
+    p.WaitForExit(30000);
+}
+
+void CloseCenter()
+{
+    foreach (var p in Process.GetProcessesByName("OpenSiteSoftwareCenter"))
+        using (p)
+            try { if (string.Equals(p.MainModule?.FileName, center, StringComparison.OrdinalIgnoreCase)) { p.Kill(); p.WaitForExit(5000); } } catch (Exception e) when (e is Win32Exception or InvalidOperationException) { }
+}
+
+// A problem here must not stop the agent itself from working
+void InstallCenter()
+{
+    using var file = typeof(AgentState).Assembly.GetManifestResourceStream("center.exe");
+    if (file is null) return;
+    try
+    {
+        CloseCenter();
+        using (var to = File.Create(center)) file.CopyTo(to);
+        Start(center, "/register");
+        using var run = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(RunKey);
+        run.SetValue(RunName, $"\"{center}\" /tray");
+    }
+    catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception) { Console.WriteLine("Software Center could not be installed: " + e.Message); }
+}
+
+void UninstallCenter()
+{
+    if (!File.Exists(center)) return;
+    CloseCenter();
+    try { Start(center, "/unregister"); File.Delete(center); } catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception) { }
+    using var run = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(RunKey, true);
+    run?.DeleteValue(RunName, false);
+}
+
 async Task<int> Install()
 {
     if (!Elevated()) { Console.Error.WriteLine("Run this command in a PowerShell window opened with \"Run as administrator\"."); return 5; }
@@ -77,6 +116,7 @@ async Task<int> Install()
     if (exists) Stop();
     Directory.CreateDirectory(Path.GetDirectoryName(target)!);
     if (!string.Equals(Environment.ProcessPath, target, StringComparison.OrdinalIgnoreCase)) File.Copy(Environment.ProcessPath!, target, true);
+    InstallCenter();
     try
     {
         // Running the command again upgrades the program and keeps the enrolment, unless it belongs to another site
@@ -114,6 +154,8 @@ int Uninstall()
     Stop();
     Sc("delete", Service);
     AgentState.Load()?.DeleteKey();
+    UninstallCenter();
+    try { Directory.Delete(Path.Combine(Path.GetDirectoryName(target)!, "software"), true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     foreach (var f in new[] { "agent.json", "agent.log", "agent.log.old" }) File.Delete(Path.Combine(Path.GetDirectoryName(target)!, f));
     try { File.Delete(target); Directory.Delete(Path.GetDirectoryName(target)!); }
     catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine($"Delete {Path.GetDirectoryName(target)} by hand; the program is still in use."); }

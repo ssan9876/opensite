@@ -22,3 +22,4 @@ setup-token.txt
 .env*
 .claude/settings.local.json
 src/OpenSite.Server/agent/
+src/OpenSite.Agent/center/

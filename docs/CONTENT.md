@@ -1,7 +1,7 @@
 # Content and distribution points
 
 A **package** is a folder of files on the site server. The site copies it into its content library, and **distribution points** keep copies
-near your computers. Packages only store and distribute files for now; running their programs on computers comes in Phase 4.
+near your computers. To run something from a package on computers, or to install software, see [Applications and deployments](SOFTWARE.md).
 
 ## Packages
 

@@ -95,6 +95,14 @@ public sealed class SiteClient : IDisposable, IContentSource
         await Check(a, ct);
     }
 
+    /// <summary>Asks where to download one content version, and for permission to do so.</summary>
+    public Task<ContentAccess> Locate(string manifest, CancellationToken ct = default) => Send("locate", new(manifest), ProtocolJson.Default.ContentRequest, ProtocolJson.Default.ContentAccess, ct);
+    public async Task Report(SoftwareReport r, CancellationToken ct = default)
+    {
+        using var a = await _http.PostAsJsonAsync("software", r, ProtocolJson.Default.SoftwareReport, ct);
+        await Check(a, ct);
+    }
+
     /// <summary>Waits up to a minute. True means the site has something for this device now.</summary>
     public Task<bool> Wait(CancellationToken ct = default) => Wait("wait", ct);
     public Task<bool> WaitDp(CancellationToken ct = default) => Wait("../dp/wait", ct);

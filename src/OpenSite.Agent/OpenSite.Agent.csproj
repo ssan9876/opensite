@@ -5,6 +5,7 @@
     <AssemblyName>opensite-agent</AssemblyName>
     <RootNamespace>OpenSite.Agent</RootNamespace>
     <ApplicationIcon>icon.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <InvariantGlobalization>true</InvariantGlobalization>
     <Description>OpenSite Agent</Description>
@@ -19,6 +20,8 @@
     <DebugType>none</DebugType>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Built first by packaging/build.sh. Development builds work without it. -->
+    <EmbeddedResource Include="center/OpenSiteSoftwareCenter.exe" LogicalName="center.exe" Condition="Exists('center/OpenSiteSoftwareCenter.exe')" />
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.0" />
     <ProjectReference Include="../OpenSite.Protocol/OpenSite.Protocol.csproj" />
   </ItemGroup>

@@ -16,14 +16,14 @@ public static class ContentApi
     {
         MapSources(api);
 
-        api.MapGet("/packages", async (Database data) =>
+        api.MapGet("/packages", async (bool? all, Database data) =>
         {
             await using var db = await data.Open();
             return await db.QueryAsync("""
                 select p.id, p.name, p.manufacturer, p.version, p.description, p.source, p.state as status, p.error, p.read_bytes as "readBytes", p.created_by as "createdBy", p.created_at as "createdAt",
-                    c.number, c.size, c.files, c.new_bytes as "newBytes", c.manifest, c.created_at as "contentAt", coalesce(t.targets, 0) as targets, coalesce(t.complete, 0) as complete, coalesce(t.failed, 0) as failed
-                from package p left join content c on c.id = p.content_id left join (select package_id, count(*)::int as targets, (count(*) filter (where state in ('Complete', 'Validating')))::int as complete, (count(*) filter (where state = 'Failed'))::int as failed from package_status group by 1) t on t.package_id = p.id order by p.name, p.version
-                """);
+                    c.number, c.size, c.files, c.new_bytes as "newBytes", c.manifest, c.created_at as "contentAt", coalesce(t.targets, 0) as targets, coalesce(t.complete, 0) as complete, coalesce(t.failed, 0) as failed, (select count(*)::int from package_program g where g.package_id = p.id) as programs, p.app_type_id is not null as application
+                from package p left join content c on c.id = p.content_id left join (select package_id, count(*)::int as targets, (count(*) filter (where state in ('Complete', 'Validating')))::int as complete, (count(*) filter (where state = 'Failed'))::int as failed from package_status group by 1) t on t.package_id = p.id where @all or p.app_type_id is null order by p.name, p.version
+                """, new { all = all ?? false });
         }).Needs(Permissions.AppRead);
 
         api.MapPost("/packages", (PackageInput r, HttpContext c, Database data, ContentLibrary library) => Save(null, r, c, data, library)).Needs(Permissions.AppManage);
@@ -32,7 +32,8 @@ public static class ContentApi
         api.MapPost("/packages/{id:int}/update", async (int id, HttpContext c, Database data, ContentLibrary library) =>
         {
             await using var db = await data.Open();
-            if (await db.ExecuteScalarAsync<string?>("update package set state = 'Pending', error = '' where id = @id returning name", new { id }) is not { } name) return Auth.Problem(404, "The package no longer exists.");
+            if ((await SoftwareCatalog.PackageDeployedTo(db, id)).Length > 0 && !Permissions.Has(c.User().Permissions, Permissions.AppDeploy)) return Auth.Problem(403, "This package is deployed to computers, so changing it needs the permission to deploy software.");
+            if (await db.ExecuteScalarAsync<string?>("update package set state = 'Pending', error = '' where id = @id and app_type_id is null returning name", new { id }) is not { } name) return Auth.Problem(404, "The package no longer exists.");
             await c.Audit(db, "Update content", "Package", name);
             library.Signal();
             return Results.NoContent();
@@ -42,7 +43,10 @@ public static class ContentApi
         {
             await using var db = await data.Open();
             var dps = (await db.QueryAsync<int>("select dp_id from package_target where package_id = @id", new { id })).ToList();
-            if (await db.ExecuteScalarAsync<string?>("delete from package where id = @id returning name", new { id }) is not { } name) return Auth.Problem(404, "The package no longer exists.");
+            string? name;
+            try { name = await db.ExecuteScalarAsync<string?>("delete from package where id = @id and app_type_id is null returning name", new { id }); }
+            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation) { return Auth.Problem(409, "A program of this package is deployed. Delete its deployments first."); }
+            if (name is null) return Auth.Problem(404, "The package no longer exists.");
             await c.Audit(db, "Delete package", "Package", name);
             library.Signal(clean: true);
             foreach (var d in dps) notifier.Wake(d);
@@ -76,7 +80,7 @@ public static class ContentApi
         {
             await using var db = await data.Open();
             await using var tx = await db.BeginTransactionAsync();
-            if (await db.ExecuteScalarAsync<string?>("select name from package where id = @id for update", new { id }, tx) is not { } name) return Auth.Problem(404, "The package no longer exists.");
+            if (await db.ExecuteScalarAsync<string?>("select name from package where id = @id and app_type_id is null for update", new { id }, tx) is not { } name) return Auth.Problem(404, "The package no longer exists.");
             var before = (await db.QueryAsync<int>("select dp_id from package_target where package_id = @id", new { id }, tx)).ToHashSet();
             await SetTargets(db, tx, id, r.DpIds, r.GroupIds);
             var after = (await db.QueryAsync<int>("select dp_id from package_target where package_id = @id", new { id }, tx)).ToHashSet();
@@ -126,10 +130,11 @@ public static class ContentApi
         var p = new { id, name = r.Name.Trim(), manufacturer = r.Manufacturer?.Trim() ?? "", version = r.Version?.Trim() ?? "", description = r.Description?.Trim() ?? "", source = Path.GetFullPath(r.Source), user = c.User().UserName };
         try
         {
+            if (id is { } own && (await SoftwareCatalog.PackageDeployedTo(db, own)).Length > 0 && !Permissions.Has(c.User().Permissions, Permissions.AppDeploy)) return Auth.Problem(403, "This package is deployed to computers, so changing it needs the permission to deploy software.");
             await using var tx = await db.BeginTransactionAsync();
             var created = id is null;
             id = await db.ExecuteScalarAsync<int?>(created ? "insert into package (name, manufacturer, version, description, source, created_by) values (@name, @manufacturer, @version, @description, @source, @user) returning id"
-                : "update package set name = @name, manufacturer = @manufacturer, version = @version, description = @description, source = @source, state = case when source <> @source then 'Pending' else state end where id = @id returning id", p, tx);
+                : "update package set name = @name, manufacturer = @manufacturer, version = @version, description = @description, source = @source, state = case when source <> @source then 'Pending' else state end where id = @id and app_type_id is null returning id", p, tx);
             if (id is null) return Auth.Problem(404, "The package no longer exists.");
             if (created && send) await SetTargets(db, tx, id.Value, r.DpIds, r.GroupIds);
             await c.Audit(db, created ? "Create package" : "Change package", "Package", p.name, detail: p.source, tx: tx);

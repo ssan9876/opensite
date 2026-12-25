@@ -13,7 +13,7 @@ public sealed record RenewResponse(byte[] Certificate);
 /// <summary>Nonce is random for each check-in. The signed policy must repeat it, so an old policy cannot be replayed.</summary>
 public sealed record CheckIn(string Nonce, string AgentVersion, string Name, string? Domain, string? User, string[] Addresses, long[] Completed, string? AdSite = null);
 public sealed record AgentAction(long Id, string Type);
-public sealed record Policy(Guid DeviceId, string Nonce, int CheckInMinutes, int InventoryHours, AgentAction[] Actions);
+public sealed record Policy(Guid DeviceId, string Nonce, int CheckInMinutes, int InventoryHours, AgentAction[] Actions, SoftwarePolicy? Software = null);
 public sealed record SignedPolicy(byte[] Payload, byte[] Signature, byte[] Certificate);
 
 /// <summary>Inventory class name to rows; each row is an object of simple values.</summary>
@@ -44,4 +44,5 @@ public static class ActionTypes
 [JsonSerializable(typeof(EnrollRequest)), JsonSerializable(typeof(EnrollResponse)), JsonSerializable(typeof(RenewRequest)), JsonSerializable(typeof(RenewResponse))]
 [JsonSerializable(typeof(CheckIn)), JsonSerializable(typeof(Policy)), JsonSerializable(typeof(SignedPolicy)), JsonSerializable(typeof(InventoryReport)), JsonSerializable(typeof(ErrorResponse))]
 [JsonSerializable(typeof(Manifest)), JsonSerializable(typeof(ContentTicket)), JsonSerializable(typeof(DpEnrollRequest)), JsonSerializable(typeof(DpPolicy)), JsonSerializable(typeof(DpCheckIn))]
+[JsonSerializable(typeof(SoftwareReport)), JsonSerializable(typeof(ContentRequest)), JsonSerializable(typeof(ContentAccess)), JsonSerializable(typeof(SoftwarePolicy))]
 public sealed partial class ProtocolJson : JsonSerializerContext;

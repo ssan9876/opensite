@@ -58,8 +58,8 @@ await tree.getByRole('button', { name: 'Operating Systems' }).click(); await tre
 await tree.getByRole('button', { name: 'Monitoring' }).click(); await tree.getByRole('button', { name: 'System Status' }).click()
 if (!(await tree.getByRole('button', { name: 'Audit Log' }).isVisible())) await tree.getByRole('button', { name: 'System Status' }).click()
 await tree.getByRole('button', { name: 'Audit Log' }).click(); await page.getByRole('row', { name: /Create role/ }).first().click(); await shot('audit')
-await devices({ page, tree, ribbon, dialog, fill, click, shot, work: process.env.WORK ?? SHOTS })
-await distribution({ page, tree, ribbon, dialog, fill, click, shot, work: process.env.WORK ?? SHOTS })
+const agent = await devices({ page, tree, ribbon, dialog, fill, click, shot, work: process.env.WORK ?? SHOTS })
+try { await distribution({ page, tree, ribbon, dialog, fill, click, shot, work: process.env.WORK ?? SHOTS, agent: !!agent }); await agent?.block() } finally { agent?.stop() }
 
 await page.getByRole('button', { name: /admin ▾/ }).click(); await page.getByRole('menuitem', { name: 'Sign out' }).click()
 await fill('User name', 'viewer'); await fill('Password', 'temporary pass 12'); await click('Sign in')

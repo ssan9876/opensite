@@ -14,30 +14,30 @@ const num = (s: string) => s.trim() ? Number(s) : null
 /** A table of copies: one package on many distribution points, or many packages on one. */
 const Copies = ({ path, label, none }: { path: string; label: string; none: string }) => <Loaded<any[]> path={path} poll={3}>{rows => rows.length ? <table className="plain" aria-label={label}><thead><tr><th>{label}</th><th>Status</th><th>Progress</th><th>Last change</th><th>Last checked</th><th>Message</th></tr></thead><tbody>
   {rows.map(r => <tr key={r.id}><td>{r.name}</td><td>{r.state}</td><td><progress max={100} value={percent(r)} aria-label={`${r.name} progress`} /> {percent(r)}%</td><td>{r.changedAt ? when(r.changedAt) : ''}</td><td>{r.validatedAt ? when(r.validatedAt) : ''}</td><td title={r.message}>{r.message}</td></tr>)}</tbody></table> : <p className="empty">{none}</p>}</Loaded>
-export const PackageCopies = ({ id }: { id: number }) => <Copies path={`/packages/${id}/status`} label="Distribution point" none="This package has not been distributed." />
+export const PackageCopies = ({ id, kind = 'packages' }: { id: number; kind?: string }) => <Copies path={`/${kind}/${id}/status`} label="Distribution point" none="This has not been distributed." />
 export const DpContent = ({ id }: { id: number }) => <Copies path={`/distribution-points/${id}/content`} label="Package" none="Nothing has been distributed here." />
 export const PackageFiles = ({ id }: { id: number }) => <Loaded<any[]> path={`/packages/${id}/files`}>{rows => rows.length ? <table className="plain" aria-label="Files"><thead><tr><th>File</th><th>Size</th></tr></thead><tbody>{rows.map(f => <tr key={f.path}><td>{f.path}</td><td>{size(f.size)}</td></tr>)}</tbody></table> : <p className="empty">The source has not been read yet.</p>}</Loaded>
 
-function Checks({ legend, items, chosen, onChange, none }: { legend: string; items: { id: number; label: string; hint?: string }[]; chosen: number[]; onChange: (ids: number[]) => void; none: string }) {
+export function Checks({ legend, items, chosen, onChange, none }: { legend: string; items: { id: number; label: string; hint?: string }[]; chosen: number[]; onChange: (ids: number[]) => void; none: string }) {
   return <fieldset className="pick"><legend>{legend}</legend>{items.length ? items.map(i => <label key={i.id}><input type="checkbox" checked={chosen.includes(i.id)} onChange={e => onChange(e.target.checked ? [...chosen, i.id] : chosen.filter(x => x !== i.id))} /><span>{i.label}{i.hint && <small>{i.hint}</small>}</span></label>) : <p className="hint">{none}</p>}</fieldset>
 }
 
-function useList(path: string) {
+export function useList(path: string) {
   const [rows, setRows] = useState<any[]>([]), [error, setError] = useState('')
   useEffect(() => { let live = true; api('GET', path).then(r => live && setRows(r), e => live && setError(e.message)); return () => { live = false } }, [path])
   return [rows, error] as const
 }
 
-function Targets({ dps, groups, setDps, setGroups }: { dps: number[]; groups: number[]; setDps: (n: number[]) => void; setGroups: (n: number[]) => void }) {
+export function Targets({ dps, groups, setDps, setGroups }: { dps: number[]; groups: number[]; setDps: (n: number[]) => void; setGroups: (n: number[]) => void }) {
   const [points, e1] = useList('/distribution-points'), [sets, e2] = useList('/dp-groups')
   return <><Checks legend="Distribution points" items={points.map(p => ({ id: p.id, label: p.hostName, hint: p.builtIn ? 'The site server itself. Uses no extra disk space.' : p.status === 'Online' ? undefined : p.status }))} chosen={dps} onChange={setDps} none="Loading…" /><br />
     <Checks legend="Distribution point groups" items={sets.map(g => ({ id: g.id, label: g.name, hint: g.members.join(', ') || 'No members' }))} chosen={groups} onChange={setGroups} none="There are no groups yet." />{problem(e1 || e2)}</>
 }
 
-export function Distribute({ pack, onClose, onDone }: { pack: any } & Done) {
+export function Distribute({ pack, kind = 'packages', onClose, onDone }: { pack: any; kind?: string } & Done) {
   const [t, setT] = useState<{ dpIds: number[]; groupIds: number[] } | null>(null), [error, setError] = useState('')
-  useEffect(() => { api('GET', `/packages/${pack.id}/targets`).then(setT, e => setError(e.message)) }, [])
-  return <FormDialog title={`Distribute ${pack.name}`} submit="Save" onClose={onClose} onSubmit={async () => { if (!t) throw new Error('Still loading.'); await api('PUT', `/packages/${pack.id}/targets`, t); onDone() }}>
+  useEffect(() => { api('GET', `/${kind}/${pack.id}/targets`).then(setT, e => setError(e.message)) }, [])
+  return <FormDialog title={`Distribute ${pack.name}`} submit="Save" onClose={onClose} onSubmit={async () => { if (!t) throw new Error('Still loading.'); await api('PUT', `/${kind}/${pack.id}/targets`, t); onDone() }}>
     <p>Choose where this content should be. New versions follow by themselves. Clearing a box deletes the content there.</p>{t && <Targets dps={t.dpIds} groups={t.groupIds} setDps={dpIds => setT({ ...t, dpIds })} setGroups={groupIds => setT({ ...t, groupIds })} />}{problem(error)}</FormDialog>
 }
 
@@ -53,10 +53,10 @@ function send(path: string, file: File, onBytes: (n: number) => void, signal: Ab
 }
 
 /** Picks a folder on the site server, or sends files there first. */
-function SourcePicker({ value, suggested, onChange, onBusy }: { value: string; suggested: string; onChange: (path: string) => void; onBusy: (busy: boolean) => void }) {
+export function SourcePicker({ value, suggested, onChange, onBusy, onOpen }: { onOpen?: (at: any) => void; value: string; suggested: string; onChange: (path: string) => void; onBusy: (busy: boolean) => void }) {
   const [at, setAt] = useState<any>(null), [error, setError] = useState(''), [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const stop = useRef<AbortController | null>(null), folder = useRef<HTMLInputElement>(null), files = useRef<HTMLInputElement>(null)
-  const open = (path: string) => api('GET', '/sources?path=' + encodeURIComponent(path)).then(r => { setAt(r); setError(''); onChange(r.path) }, e => setError(e.message))
+  const open = (path: string) => api('GET', '/sources?path=' + encodeURIComponent(path)).then(r => { setAt(r); setError(''); onChange(r.path); onOpen?.(r) }, e => setError(e.message))
   useEffect(() => { open(value).catch(() => {}); folder.current?.setAttribute('webkitdirectory', ''); return () => stop.current?.abort() }, [])
   const upload = async (list: FileList | null, whole: boolean) => {
     if (!list?.length) return

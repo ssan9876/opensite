@@ -8,6 +8,8 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+    <Compile Include="../../src/OpenSite.Agent/SoftwareEngine.cs" Link="SoftwareEngine.cs" />
+    <None Update="data/*" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../../src/OpenSite.DistributionPoint/OpenSite.DistributionPoint.csproj" />
     <ProjectReference Include="../../src/OpenSite.Server/OpenSite.Server.csproj" />
   </ItemGroup>

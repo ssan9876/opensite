@@ -10,7 +10,7 @@ public sealed class ContentException(string message) : Exception(message);
 /// The site's content library. Reads package source folders, stores them as chunks and tells distribution points about new versions.
 /// Only this service writes to or deletes from the store, one job at a time.
 /// </summary>
-public sealed class ContentLibrary(Database data, DpNotifier notifier, ILogger<ContentLibrary> log) : BackgroundService
+public sealed class ContentLibrary(Database data, DpNotifier notifier, Notifier agents, ILogger<ContentLibrary> log) : BackgroundService
 {
     readonly SemaphoreSlim _work = new(0);
     ChunkStore? _store;
@@ -109,6 +109,11 @@ public sealed class ContentLibrary(Database data, DpNotifier notifier, ILogger<C
         await Database.Status(db, "Information", "Content library", old.Manifest == hash ? $"{name} was read again; nothing has changed." : $"{name}: version {old.Number + 1} is ready, {files.Count} files, {Size(read)}, of which {Size(added)} is new.");
         Manifests.Forget(hash);
         foreach (var dp in await db.QueryAsync<int>("select dp_id from package_target where package_id = @id", new { id })) notifier.Wake(dp);
+        if (old.Manifest != hash) // computers that wait for these files get a new policy
+        {
+            var app = await db.ExecuteScalarAsync<int?>("select t.app_id from package p join app_type t on t.id = p.app_type_id where p.id = @id", new { id });
+            await SoftwareCatalog.Wake(db, agents, "site", app is { } a ? await SoftwareCatalog.DeployedTo(db, a) : await SoftwareCatalog.PackageDeployedTo(db, id));
+        }
         Signal(clean: old.Manifest is not null && old.Manifest != hash);
     }
 

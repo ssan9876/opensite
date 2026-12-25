@@ -10,7 +10,7 @@ public sealed record DeviceIds(int[]? Ids);
 public sealed record ActionInput(int[]? Ids, string? Type);
 public sealed record BlockInput(int[]? Ids, bool Blocked);
 public sealed record TokenInput(string? Name, int ValidDays, int? MaxUses, bool AllowReplace);
-public sealed record ClientSettingsInput(int CheckInMinutes, int InventoryHours);
+public sealed record ClientSettingsInput(int CheckInMinutes, int InventoryHours, int? RestartMinutes = null);
 public sealed record RuleInput(string? Kind, string? Name, int? DeviceId, int? OtherId, DeviceQuery? Query);
 public sealed record CollectionInput(string? Name, string? Description, int LimitingId, RuleInput[]? Rules);
 
@@ -113,15 +113,16 @@ public static class DeviceApi
         api.MapGet("/client-settings", async (Database data) =>
         {
             await using var db = await data.Open();
-            return await db.QueryAsync("""select id, 'Default Client Settings' as name, check_in_minutes as "checkInMinutes", inventory_hours as "inventoryHours" from client_settings""");
+            return await db.QueryAsync("""select id, 'Default Client Settings' as name, check_in_minutes as "checkInMinutes", inventory_hours as "inventoryHours", restart_minutes as "restartMinutes" from client_settings""");
         }).Needs(Permissions.SiteRead);
 
         api.MapPut("/client-settings", async (ClientSettingsInput r, HttpContext c, Database data) =>
         {
             if (r.CheckInMinutes is < 1 or > 1440) return Auth.Problem(400, "Check in every 1 to 1440 minutes.");
             if (r.InventoryHours is < 1 or > 720) return Auth.Problem(400, "Collect inventory every 1 to 720 hours.");
+            if (r.RestartMinutes is < 5 or > 1440) return Auth.Problem(400, "Announce a restart 5 to 1440 minutes ahead.");
             await using var db = await data.Open();
-            await db.ExecuteAsync("update client_settings set check_in_minutes = @CheckInMinutes, inventory_hours = @InventoryHours", r);
+            await db.ExecuteAsync("update client_settings set check_in_minutes = @CheckInMinutes, inventory_hours = @InventoryHours, restart_minutes = coalesce(@RestartMinutes, restart_minutes)", r);
             await c.Audit(db, "Change client settings", "Client settings", "Default Client Settings", detail: $"Check-in {r.CheckInMinutes} min, inventory {r.InventoryHours} h");
             return Results.NoContent();
         }).Needs(Permissions.SiteManage);
@@ -227,6 +228,8 @@ public static class DeviceApi
             if (old.BuiltIn) return Auth.Problem(400, "Built-in collections cannot be deleted.");
             var users = (await db.QueryAsync<string>("select distinct c.name from collection c left join collection_rule r on r.collection_id = c.id where c.limiting_id = @id or r.other_id = @id order by 1", new { id })).ToList();
             if (users.Count > 0) return Auth.Problem(400, $"Other collections depend on this one: {string.Join(", ", users)}.");
+            var deployed = await db.ExecuteScalarAsync<int>("select count(*)::int from deployment where collection_id = @id", new { id });
+            if (deployed > 0) return Auth.Problem(409, "Software is deployed to this collection. Delete its deployments first.");
             await db.ExecuteAsync("delete from collection where id = @id", new { id });
             await c.Audit(db, "Delete collection", "Collection", old.Name);
             return Results.NoContent();

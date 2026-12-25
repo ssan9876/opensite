@@ -58,8 +58,8 @@ export function InstallCommand({ onClose, onDone }: Done) {
 }
 
 export function ClientSettings({ settings, onClose, onDone }: { settings: any } & Done) {
-  const [m, setM] = useState(String(settings.checkInMinutes)), [h, setH] = useState(String(settings.inventoryHours))
-  return <FormDialog title="Default Client Settings" onClose={onClose} onSubmit={async () => { await api('PUT', '/client-settings', { checkInMinutes: Number(m), inventoryHours: Number(h) }); onDone() }}><Text label="Check in every (minutes)" type="number" value={m} onChange={setM} hint="Run-now requests reach connected devices straight away, whatever you choose here." /><Text label="Inventory every (hours)" type="number" value={h} onChange={setH} /></FormDialog>
+  const [m, setM] = useState(String(settings.checkInMinutes)), [h, setH] = useState(String(settings.inventoryHours)), [r, setR] = useState(String(settings.restartMinutes))
+  return <FormDialog title="Default Client Settings" onClose={onClose} onSubmit={async () => { await api('PUT', '/client-settings', { checkInMinutes: Number(m), inventoryHours: Number(h), restartMinutes: Number(r) }); onDone() }}><Text label="Check in every (minutes)" type="number" value={m} onChange={setM} hint="Run-now requests reach connected devices straight away, whatever you choose here." /><Text label="Inventory every (hours)" type="number" value={h} onChange={setH} /><Text label="Announce restarts (minutes)" type="number" value={r} onChange={setR} hint="How long people have to save their work before software restarts the computer." /></FormDialog>
 }
 
 interface Test { field: string; op: string; value: string }

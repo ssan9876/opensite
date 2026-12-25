@@ -18,6 +18,7 @@ sealed class FakeDevice : IDisposable
     public required ECDsa Key { get; init; }
     public required EnrollResponse Enrolled { get; init; }
     public string Name { get; init; } = "";
+    public X509Certificate2 Identity => WithKey(Enrolled.Certificate, Key);
 
     public static byte[] Csr(ECDsa key) => new CertificateRequest("CN=anything", key, HashAlgorithmName.SHA256).CreateSigningRequest();
     public static X509Certificate2 WithKey(byte[] cert, ECDsa key)

@@ -65,7 +65,35 @@ public static class ClientApi
             if (r.Completed is { Length: > 0 and <= 100 } done) await db.ExecuteAsync("update device_action set completed_at = now() where device_id = @Id and id = any(@done) and completed_at is null", new { me.Id, done });
             var settings = await db.QuerySingleAsync<(int CheckIn, int Inventory)>("select check_in_minutes, inventory_hours from client_settings");
             var actions = (await db.QueryAsync<(long Id, string Type)>("update device_action set delivered_at = now() where device_id = @Id and completed_at is null returning id, type", new { me.Id })).Select(a => new AgentAction(a.Id, a.Type)).ToArray();
-            return Results.Ok(Trust.Sign(new(me.Uid, r.Nonce, settings.CheckIn, settings.Inventory, actions), pki.SigningCertificate));
+            return Results.Ok(Trust.Sign(new(me.Uid, r.Nonce, settings.CheckIn, settings.Inventory, actions, await SoftwareCatalog.For(db, me.Id)), pki.SigningCertificate));
+        });
+
+        mp.MapPost("/software", async (SoftwareReport r, HttpContext c, Database data) =>
+        {
+            if (r.Items is not { Length: <= 1000 } items) return Auth.Problem(400, "The report is not valid.");
+            var id = c.Device().Id;
+            await using var db = await data.Open();
+            foreach (var s in items.Where(s => s is not null && SoftwareStates.All.Contains(s.State)))
+                await db.ExecuteAsync("""
+                    insert into deployment_status as s (deployment_id, device_id, run_no, state, code, message, changed_at) select d.id, @id, @RunNo, @State, @Code, @message, least(@at, now()) from deployment d where d.id = @Deployment and @RunNo <= d.run_no
+                    on conflict (deployment_id, device_id) do update set run_no = excluded.run_no, state = excluded.state, code = excluded.code, message = excluded.message, changed_at = excluded.changed_at where excluded.run_no >= s.run_no
+                    """, new { id, s.Deployment, s.RunNo, s.State, s.Code, message = Inventory.Text(s.Message, 1000), at = s.At.UtcDateTime });
+            return Results.NoContent();
+        });
+
+        mp.MapPost("/locate", async (ContentRequest r, HttpContext c, Database data, Pki pki) =>
+        {
+            var me = c.Device();
+            await using var db = await data.Open();
+            // Only for content that this device was told to install
+            var packages = ChunkStore.IsHash(r.Manifest) ? await SoftwareCatalog.PackagesFor(db, me.Id, r.Manifest) : [];
+            if (packages.Length == 0) return Auth.Problem(404, "This content is not deployed to this device, or there is a newer version.");
+            var where = await db.QuerySingleAsync<(string[] Addresses, string Site)>("select addresses, ad_site from device where id = @Id", new { me.Id });
+            var found = await ContentLocator.Find(db, where.Addresses, where.Site, packages[0]);
+            foreach (var p in packages.Skip(1)) if (found.Count == 0) found = await ContentLocator.Find(db, where.Addresses, where.Site, p);
+            if (found.Count == 0) return Auth.Problem(409, "No distribution point that this computer may use has the content yet.");
+            var ticket = Trust.SignTicket(new(Convert.ToHexStringLower(Trust.KeyHash(c.Connection.ClientCertificate!.PublicKey)), r.Manifest, DateTimeOffset.UtcNow.AddHours(24)), pki.SigningCertificate);
+            return Results.Ok(new ContentAccess(ticket, found.Select(f => new ContentLocation(f.Host, f.Port, f.BuiltIn ? null : f.Uid)).ToArray()));
         });
 
         mp.MapPost("/inventory", async (InventoryReport r, HttpContext c, Database data, CollectionEvaluator collections) =>

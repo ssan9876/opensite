@@ -131,6 +131,7 @@ public static class ServerApp
         DirectoryApi.Map(api);
         ContentApi.Map(api);
         DistributionApi.Map(api);
+        SoftwareApi.Map(api);
         ClientApi.Map(app);
         DpApi.Map(app);
         app.Map("/api/{**rest}", () => Auth.Problem(404, "Not found.")).WithMetadata(new AnonymousApi());

@@ -9,7 +9,7 @@ public static class Permissions
     public const string SecurityRead = "security.read", SecurityManage = "security.manage";
     public const string MonitoringRead = "monitoring.read", AuditRead = "audit.read";
     public const string DeviceRead = "device.read", DeviceManage = "device.manage";
-    public const string AppRead = "app.read", AppManage = "app.manage", ContentManage = "content.manage";
+    public const string AppRead = "app.read", AppManage = "app.manage", AppDeploy = "app.deploy", ContentManage = "content.manage";
 
     public static readonly PermissionInfo[] Catalog =
     [

@@ -186,7 +186,7 @@ Still open from Phase 2:
 - A Microsoft domain controller and a domain-joined PC: not tested; Samba was used.
 - Moved to Phase 3: pushing the agent from the console, which shares its remote-install code with distribution points.
 - Moved to Phases 4 and 5: maintenance windows and collection variables, where deployments first use them.
-- Moved to Phase 4: collection scoping of security roles, and user collections.
+- Moved to Phase 7: collection scoping of security roles, and user collections.
 - Moved to Phase 7: OIDC sign-in, and automatic agent upgrades. Running the install command again upgrades an agent.
 - Not built: security roles for AD groups (only single users), selecting several devices at once in the console.
 
@@ -206,6 +206,20 @@ Still open from Phase 3:
 - Moved to Phase 4: agents downloading content, and programs in packages.
 - Phase 7: run the Windows distribution point service with fewer rights than LocalSystem; upgrade distribution points automatically.
 - The site server package grew from about 55 to 92 MB, because it carries the distribution point programs for all four platforms.
+
+### Phase 4 status (2026-12-25)
+
+Built: applications with deployment types, detection, requirements, dependencies and supersedence; programs in packages; available and required
+deployments; maintenance windows; restarts with a countdown; Software Center; status in Monitoring.
+
+Tested: a real agent on Windows 11 Arm64, running as a normal program, installed an application from the Windows distribution point its boundary group
+pointed to, and Monitoring showed it; a failing program with its code; uninstall and install through Software Center's connection; detection rules and
+commands on real files, registry keys and Windows Installer products; upgrade from Phase 3 on Ubuntu. Future deadlines, windows, retries, dependencies
+and supersedence are tested with a simulated clock and computer.
+
+Still open from Phase 4:
+- Not tested: the agent installing software as a Windows service (SYSTEM), a real restart, a real .msi installation, Software Center notifications, x64 PCs.
+- Moved to Phase 7: running as the signed-in user, repeating schedules, downloading before the deadline, user collections, security roles limited to collections.
 
 ### Software updates later
 WSUS only runs on Windows. The likely design is agents scanning with the Windows Update
