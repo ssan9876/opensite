@@ -1,7 +1,7 @@
 # SCCM-style endpoint management platform: build plan
 
 Working name: **OpenSite** (placeholder; rename any time before Phase 1).
-Status, 2026-12-24: Phase 0 mostly passed; a full Windows install is still to be tested (`spikes/phase0/README.md`). Phase 1 built and tested on Ubuntu; see "Phase 1 status" below.
+Status, 2026-12-25: Phases 1 and 2 built; see the status sections below. Phase 0 mostly passed; a full Windows install is still to be tested (`spikes/phase0/README.md`).
 
 ## 1. What we are building
 
@@ -167,14 +167,28 @@ Windows install with unattend and resume, once the ISO is available. It does not
 ### Phase 1 status (2026-12-24)
 
 Built: server, setup wizard and answer file, local accounts, roles, audit log, web console, Windows desktop console,
-.deb/.rpm/Windows setup packages. Default port is 8643.
+.deb/.rpm/Windows setup packages. Default port is 8643. Code is in a private GitHub repository until the name and licence are chosen.
 
 Still open from Phase 1:
 - Windows service install (needs an administrator prompt) and Windows Server: not tested yet.
 - .rpm and x64 Linux packages: built, not tested.
 - Desktop console: a single exe for now, with no installer or Start menu entry.
-- AD/LDAP and OIDC sign-in: moved to Phase 2, alongside Active Directory discovery.
-- Site signing key: moved to Phase 2, where signed policies first need it.
+
+### Phase 2 status (2026-12-25)
+
+Built: Windows agent (x64, Arm64), enrolment with install commands, a certificate per device, signed policies, run-now requests,
+inventory without WMI, Resource Explorer, device collections (direct, query, include, exclude, limiting), Active Directory
+discovery of computers and users, and directory sign-in. Tested with a real agent on Windows 11 Arm64 (native and x64 emulated),
+a real Samba domain, and an upgrade from Phase 1 on Ubuntu.
+
+Still open from Phase 2:
+- Installing the agent as a Windows service: needs an administrator prompt, not tested yet. Tests ran it as a normal program.
+- A Microsoft domain controller and a domain-joined PC: not tested; Samba was used.
+- Moved to Phase 3: pushing the agent from the console, which shares its remote-install code with distribution points.
+- Moved to Phases 4 and 5: maintenance windows and collection variables, where deployments first use them.
+- Moved to Phase 4: collection scoping of security roles, and user collections.
+- Moved to Phase 7: OIDC sign-in, and automatic agent upgrades. Running the install command again upgrades an agent.
+- Not built: security roles for AD groups (only single users), selecting several devices at once in the console.
 
 ### Software updates later
 WSUS only runs on Windows. The likely design is agents scanning with the Windows Update

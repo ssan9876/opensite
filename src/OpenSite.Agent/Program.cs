@@ -1,0 +1,137 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.ServiceProcess;
+using System.Text.Json;
+using OpenSite.Agent;
+using OpenSite.Protocol;
+
+const string Service = "OpenSiteAgent";
+var target = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "OpenSite Agent", "opensite-agent.exe");
+string? Option(string name) => Array.IndexOf(args, name) is >= 0 and var i && i + 1 < args.Length ? args[i + 1] : null;
+
+try
+{
+    switch (args.FirstOrDefault())
+    {
+        case "run":
+        {
+            if (AgentState.Load() is not { } state) { Console.Error.WriteLine("This computer is not enrolled. Use the install command from the console."); return 1; }
+            if (!Environment.UserInteractive) { ServiceBase.Run(new AgentService(state)); return 0; }
+            using var stop = new CancellationTokenSource();
+            Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
+            await AgentLoop.Run(state, stop.Token);
+            return 0;
+        }
+        case "enroll": await Enroll(); return 0;
+        case "install": return await Install();
+        case "uninstall": return Uninstall();
+        case "inventory": Console.WriteLine(JsonSerializer.Serialize(InventoryCollector.Collect(Console.Error.WriteLine), AgentJson.Default.InventoryReport)); return 0;
+        case "version": Console.WriteLine(AgentState.Version); return 0;
+        default:
+            Console.Error.WriteLine("Commands: install --server <name:port> --authority <fingerprint> --token <token>, uninstall, inventory, version");
+            return 2;
+    }
+}
+catch (Exception e) when (e is SiteException or HttpRequestException or CryptographicException or InvalidOperationException or IOException or UnauthorizedAccessException or OperationCanceledException or Win32Exception)
+{
+    Console.Error.WriteLine("Error: " + (e is HttpRequestException ? $"Cannot reach the site server. {e.GetBaseException().Message}" : e.Message));
+    return 1;
+}
+
+async Task<AgentState> Enroll()
+{
+    if (Option("--server") is not { } server || Option("--authority") is not { } authority || Option("--token") is not { } token || server.LastIndexOf(':') is var i && (i < 1 || !int.TryParse(server[(i + 1)..], out _)))
+        throw new InvalidOperationException("Needs --server <name:port>, --authority <fingerprint> and --token <token>.");
+    var state = await AgentState.Enroll(server[..i], int.Parse(server[(i + 1)..]), authority, token);
+    Console.WriteLine($"Enrolled in site {state.File.SiteCode} as {state.File.DeviceId}.");
+    return state;
+}
+
+static bool Elevated() { using var id = WindowsIdentity.GetCurrent(); return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator); }
+
+static int Sc(params string[] a)
+{
+    var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "sc.exe")) { UseShellExecute = false, RedirectStandardOutput = true };
+    foreach (var x in a) info.ArgumentList.Add(x);
+    using var p = Process.Start(info)!;
+    p.StandardOutput.ReadToEnd();
+    p.WaitForExit();
+    return p.ExitCode;
+}
+
+void Stop()
+{
+    Sc("stop", Service);
+    foreach (var p in Process.GetProcessesByName("opensite-agent"))
+        using (p)
+            try { if (string.Equals(p.MainModule?.FileName, target, StringComparison.OrdinalIgnoreCase)) p.WaitForExit(30000); } catch (Exception e) when (e is Win32Exception or InvalidOperationException) { }
+}
+
+async Task<int> Install()
+{
+    if (!Elevated()) { Console.Error.WriteLine("Run this command in a PowerShell window opened with \"Run as administrator\"."); return 5; }
+    Environment.SetEnvironmentVariable("OPENSITE_AGENT_DATA", Path.GetDirectoryName(target));
+    var exists = Sc("query", Service) == 0;
+    if (exists) Stop();
+    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+    if (!string.Equals(Environment.ProcessPath, target, StringComparison.OrdinalIgnoreCase)) File.Copy(Environment.ProcessPath!, target, true);
+    try
+    {
+        // Running the command again upgrades the program and keeps the enrolment, unless it belongs to another site
+        var state = AgentState.Load();
+        var ours = state is not null && Trust.Fingerprint(state.Authority).Equals(Option("--authority")?.Replace(":", ""), StringComparison.OrdinalIgnoreCase);
+        if (ours) ours = await StillKnown(state!);
+        if (ours) Console.WriteLine("Already enrolled; updating the agent.");
+        else await Enroll();
+        if (!exists)
+        {
+            if (Sc("create", Service, "binPath=", $"\"{target}\" run", "start=", "delayed-auto", "DisplayName=", "OpenSite Agent") is var code and not 0) throw new InvalidOperationException($"Windows could not register the service (code {code}).");
+            Sc("description", Service, "Connects this computer to its OpenSite site server.");
+            Sc("failure", Service, "reset=", "86400", "actions=", "restart/10000/restart/60000/restart/300000");
+        }
+    }
+    finally { if (exists) Sc("start", Service); }
+    if (!exists && Sc("start", Service) is var started and not 0) throw new InvalidOperationException($"The service was installed but did not start (code {started}).");
+    Console.WriteLine("The OpenSite agent is installed and running.");
+    return 0;
+}
+
+static async Task<bool> StillKnown(AgentState state)
+{
+    // A deleted device must enrol again. Any other problem, such as no network, keeps the enrolment.
+    try { using var c = state.Connect(); await c.CheckIn(new(Guid.NewGuid().ToString("N"), AgentState.Version, Environment.MachineName, InventoryCollector.Domain(), InventoryCollector.SignedInUser(), InventoryCollector.Addresses(), [])); return true; }
+    catch (SiteException e) when (e.Status == System.Net.HttpStatusCode.Unauthorized) { return false; }
+    catch (CryptographicException) { return false; }
+    catch (Exception e) when (e is HttpRequestException or SiteException or OperationCanceledException) { return true; }
+}
+
+int Uninstall()
+{
+    if (!Elevated()) { Console.Error.WriteLine("Run this command as administrator."); return 5; }
+    Environment.SetEnvironmentVariable("OPENSITE_AGENT_DATA", Path.GetDirectoryName(target));
+    Stop();
+    Sc("delete", Service);
+    AgentState.Load()?.DeleteKey();
+    foreach (var f in new[] { "agent.json", "agent.log", "agent.log.old" }) File.Delete(Path.Combine(Path.GetDirectoryName(target)!, f));
+    try { File.Delete(target); Directory.Delete(Path.GetDirectoryName(target)!); }
+    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine($"Delete {Path.GetDirectoryName(target)} by hand; the program is still in use."); }
+    Console.WriteLine("The agent was removed. Delete the device in the console as well.");
+    return 0;
+}
+
+sealed class AgentService : ServiceBase
+{
+    readonly AgentState _state;
+    readonly CancellationTokenSource _stop = new();
+    Task _work = Task.CompletedTask;
+    public AgentService(AgentState state) { _state = state; ServiceName = "OpenSiteAgent"; CanShutdown = true; }
+    protected override void OnStart(string[] args) => _work = Task.Run(async () =>
+    {
+        try { await AgentLoop.Run(_state, _stop.Token); }
+        catch (Exception e) { Log.Write("The agent stopped unexpectedly: " + e); Environment.Exit(1); } // lets Windows restart the service
+    });
+    protected override void OnStop() { _stop.Cancel(); _work.Wait(TimeSpan.FromSeconds(20)); }
+    protected override void OnShutdown() => OnStop();
+}

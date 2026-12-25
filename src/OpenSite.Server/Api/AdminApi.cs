@@ -3,14 +3,14 @@ using Npgsql;
 
 namespace OpenSite.Server.Api;
 
-public sealed record UserInput(string? UserName, string? DisplayName, bool Enabled, int[]? RoleIds, string? Password);
+public sealed record UserInput(string? UserName, string? DisplayName, bool Enabled, int[]? RoleIds, string? Password, int? DirectoryUserId = null);
 public sealed record ResetInput(string? Password);
 public sealed record RoleInput(string? Name, string? Description, string[]? Permissions);
 public sealed record SiteInput(string? Name);
 
 public static class AdminApi
 {
-    static RouteHandlerBuilder Needs(this RouteHandlerBuilder b, string permission) => b.WithMetadata(new Requires(permission));
+    public static RouteHandlerBuilder Needs(this RouteHandlerBuilder b, string permission) => b.WithMetadata(new Requires(permission));
 
     public static void Map(RouteGroupBuilder api)
     {
@@ -142,7 +142,7 @@ public static class AdminApi
         {
             await using var db = await data.Open();
             return await db.QueryAsync("""
-                select u.id, u.user_name as "userName", u.display_name as "displayName", u.enabled, u.created_at as "createdAt", u.last_login as "lastLogin", u.must_change_password as "mustChangePassword",
+                select u.id, u.user_name as "userName", u.display_name as "displayName", u.enabled, u.created_at as "createdAt", u.last_login as "lastLogin", case when u.directory_id is null then 'Local' else 'Active Directory' end as source, u.must_change_password as "mustChangePassword",
                     case when not u.enabled then 'Disabled' when u.locked_until > now() then 'Locked' else 'Enabled' end as status,
                     array(select r.name from security_role r join admin_user_role ur on ur.role_id = r.id where ur.user_id = u.id order by r.name) as roles,
                     array(select ur.role_id from admin_user_role ur where ur.user_id = u.id) as "roleIds" from admin_user u order by u.user_name
@@ -151,6 +151,7 @@ public static class AdminApi
 
         api.MapPost("/admin-users", async (UserInput r, HttpContext c, Database data) =>
         {
+            if (r.DirectoryUserId is not null) return await AddDirectoryUser(r, c, data);
             var name = r.UserName?.Trim() ?? "";
             if (!SetupEngine.UserPattern().IsMatch(name)) return Auth.Problem(400, "Use up to 64 letters, digits, dots, dashes and underscores for the user name.");
             if (Passwords.Problem(r.Password, name) is { } p) return Auth.Problem(400, p);
@@ -182,6 +183,7 @@ public static class AdminApi
         api.MapPost("/admin-users/{id:int}/password", (int id, ResetInput r, HttpContext c, Database data) => Change(id, c, data, "Reset password", async (db, tx, name) =>
         {
             if (id == c.User().Id) return "Use \"Change password\" for your own account.";
+            if (await db.ExecuteScalarAsync<bool>("select directory_id is not null from admin_user where id = @id", new { id }, tx)) return "This user signs in with Active Directory. Reset the password there.";
             if (Passwords.Problem(r.Password, name) is { } p) return p;
             await db.ExecuteAsync("update admin_user set password_hash = @hash, must_change_password = true, locked_until = null, failed_count = 0 where id = @id", new { id, hash = Passwords.Hash(r.Password!) }, tx);
             await db.ExecuteAsync("delete from session where user_id = @id", new { id }, tx);
@@ -196,6 +198,27 @@ public static class AdminApi
         })).Needs(Permissions.SecurityManage);
     }
 
+    static async Task<IResult> AddDirectoryUser(UserInput r, HttpContext c, Database data)
+    {
+        await using var db = await data.Open();
+        await using var tx = await db.BeginTransactionAsync();
+        if (await RoleProblem(db, tx, r.RoleIds, c.User()) is { } bad) return Auth.Problem(400, bad);
+        var u = await db.QuerySingleOrDefaultAsync<(string Name, string Display, int Directory, Guid Guid, bool SignIn)?>("""
+            select d.netbios_name || '\' || u.user_name, u.display_name, d.id, u.ad_guid, d.sign_in from directory_user u join directory d on d.id = u.directory_id where u.id = @DirectoryUserId
+            """, r, tx);
+        if (u is not { } x) return Auth.Problem(400, "The directory user no longer exists.");
+        if (!x.SignIn) return Auth.Problem(400, "Console sign-in is not turned on for this domain. Change it under Active Directory Domains.");
+        return await Unique("This user already has access to the console.", async () =>
+        {
+            var id = await db.ExecuteScalarAsync<int>("insert into admin_user (user_name, display_name, enabled, directory_id, ad_guid) values (@Name, @display, true, @Directory, @Guid) returning id",
+                new { x.Name, display = x.Display.Length > 0 ? x.Display : x.Name, x.Directory, x.Guid }, tx);
+            await SetRoles(db, tx, id, r.RoleIds!);
+            await c.Audit(db, "Create user", "User", x.Name, detail: "Active Directory", tx: tx);
+            await tx.CommitAsync();
+            return Results.Ok(new { id });
+        });
+    }
+
     /// <summary>Applies a change to a user, unless it exceeds the caller's own access or leaves no Full Administrator.</summary>
     static async Task<IResult> Change(int id, HttpContext c, Database data, string action, Func<NpgsqlConnection, NpgsqlTransaction, string, Task<string?>> change)
     {
@@ -208,8 +231,8 @@ public static class AdminApi
         var held = (await db.QueryAsync<string>("select distinct unnest(r.permissions) from security_role r join admin_user_role ur on ur.role_id = r.id where ur.user_id = @id", new { id }, tx)).ToList();
         if (!Permissions.Covers(c.User().Permissions, held)) return Auth.Problem(403, "This user has permissions that you do not have.");
         if (await change(db, tx, name) is { } bad) return Auth.Problem(400, bad);
-        if (!await db.ExecuteScalarAsync<bool>("select exists (select 1 from admin_user u join admin_user_role ur on ur.user_id = u.id join security_role r on r.id = ur.role_id where u.enabled and '*' = any(r.permissions))", transaction: tx))
-            return Auth.Problem(400, "At least one enabled Full Administrator must remain.");
+        if (!await db.ExecuteScalarAsync<bool>("select exists (select 1 from admin_user u join admin_user_role ur on ur.user_id = u.id join security_role r on r.id = ur.role_id where u.enabled and u.directory_id is null and '*' = any(r.permissions))", transaction: tx))
+            return Auth.Problem(400, "At least one enabled Full Administrator with a local account must remain.");
         await c.Audit(db, action, "User", name, tx: tx);
         await tx.CommitAsync();
         return Results.NoContent();

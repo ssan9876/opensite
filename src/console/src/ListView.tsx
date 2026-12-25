@@ -26,7 +26,7 @@ export function ListView({ columns, rows, selected, onSelect, onOpen, onMenu, em
   }
   return (
     <div className="list">
-      <div className="search"><input type="search" placeholder="Search" aria-label={`Search ${label}`} value={find} onChange={e => setFind(e.target.value)} /><span role="status">{shown.length === rows.length ? `${rows.length} items` : `${shown.length} of ${rows.length} items`}</span></div>
+      <div className="search"><input type="search" placeholder="Search" aria-label={`Search ${label}`} value={find} onChange={e => setFind(e.target.value)} /><span role="status">{shown.length === rows.length ? `${rows.length} ${rows.length === 1 ? 'item' : 'items'}` : `${shown.length} of ${rows.length} items`}</span></div>
       <div className="scroll">
         <table aria-label={label}>
           <colgroup>{columns.map(c => <col key={c.key} style={{ width: c.width }} />)}</colgroup>

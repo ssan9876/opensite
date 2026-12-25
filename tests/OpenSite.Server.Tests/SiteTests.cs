@@ -18,6 +18,7 @@ public sealed class SiteFixture : IAsyncLifetime
     public string Root { get; } = Path.Combine(Path.GetTempPath(), "opensite-test-" + Guid.NewGuid().ToString("N"));
     public DataDirectory Data { get; private set; } = null!;
     public int Port { get; private set; }
+    public string Authority => OpenSite.Protocol.Trust.Fingerprint(new Pki(Data).CaPublic);
     WebApplication? _app;
 
     public SetupRequest Request(string? password = null) =>
@@ -103,7 +104,7 @@ public sealed class SiteTests(SiteFixture site) : IClassFixture<SiteFixture>
     public async Task Every_api_except_the_public_ones_needs_sign_in()
     {
         using var c = site.Client();
-        foreach (var p in new[] { "/api/me", "/api/site", "/api/site-systems", "/api/audit", "/api/status-messages", "/api/roles", "/api/admin-users", "/api/permissions" })
+        foreach (var p in new[] { "/api/me", "/api/site", "/api/site-systems", "/api/audit", "/api/status-messages", "/api/roles", "/api/admin-users", "/api/permissions", "/api/devices", "/api/users", "/api/collections", "/api/install-commands", "/api/directories", "/api/client-settings" })
             Assert.Equal(HttpStatusCode.Unauthorized, (await c.GetAsync(p)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await c.GetAsync("/api/ping")).StatusCode);
     }

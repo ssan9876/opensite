@@ -5,6 +5,12 @@ set -e
 cd "$(dirname "$0")/.."
 R=("$@"); [ ${#R[@]} -gt 0 ] || R=(win-x64 win-arm64 linux-x64 linux-arm64)
 (cd src/console && npm ci --silent && npm run build)
+# The agents go inside every server build, because the server hands them out
+rm -rf src/OpenSite.Server/agent; mkdir -p src/OpenSite.Server/agent
+for a in x64 arm64; do
+  dotnet publish src/OpenSite.Agent -c Release -r "win-$a" -o "artifacts/agent-$a" --nologo -v q
+  mv "artifacts/agent-$a/opensite-agent.exe" "src/OpenSite.Server/agent/opensite-agent-$a.exe"; rm -rf "artifacts/agent-$a"
+done
 for r in "${R[@]}"; do
   rm -rf "artifacts/$r"
   dotnet publish src/OpenSite.Server -c Release -r "$r" -o "artifacts/$r" --nologo -v q

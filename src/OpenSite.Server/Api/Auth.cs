@@ -4,7 +4,7 @@ using Npgsql;
 
 namespace OpenSite.Server.Api;
 
-public sealed record CurrentUser(int Id, string UserName, string DisplayName, bool MustChangePassword, string[] Permissions, string[] Roles);
+public sealed record CurrentUser(int Id, string UserName, string DisplayName, bool MustChangePassword, string[] Permissions, string[] Roles, bool IsDirectory);
 public sealed record LoginRequest(string? UserName, string? Password);
 public sealed record PasswordChange(string? Current, string? New);
 
@@ -31,9 +31,9 @@ public static class Auth
 
     public static async Task<CurrentUser> LoadUser(NpgsqlConnection db, int id)
     {
-        var u = await db.QuerySingleAsync<(string UserName, string DisplayName, bool Must)>("select user_name, display_name, must_change_password from admin_user where id = @id", new { id });
+        var u = await db.QuerySingleAsync<(string UserName, string DisplayName, bool Must, bool Directory)>("select user_name, display_name, must_change_password, directory_id is not null from admin_user where id = @id", new { id });
         var roles = (await db.QueryAsync<(string Name, string[] Permissions)>("select r.name, r.permissions from security_role r join admin_user_role ur on ur.role_id = r.id where ur.user_id = @id order by r.name", new { id })).ToList();
-        return new(id, u.UserName, u.DisplayName, u.Must, roles.SelectMany(r => r.Permissions).Distinct().ToArray(), roles.Select(r => r.Name).ToArray());
+        return new(id, u.UserName, u.DisplayName, u.Must, roles.SelectMany(r => r.Permissions).Distinct().ToArray(), roles.Select(r => r.Name).ToArray(), u.Directory);
     }
 
     public static Task Audit(this HttpContext c, NpgsqlConnection db, string action, string type = "", string name = "", bool success = true, string detail = "", string? user = null, NpgsqlTransaction? tx = null) =>
@@ -42,14 +42,27 @@ public static class Auth
 
     public static void Map(RouteGroupBuilder api)
     {
-        api.MapPost("/login", async (LoginRequest r, HttpContext c, Database data) =>
+        api.MapPost("/login", async (LoginRequest r, HttpContext c, Database data, Pki pki, ILogger<CurrentUser> log) =>
         {
             var name = (r.UserName ?? "").Trim();
-            if (name.Length is 0 or > 64 || r.Password is not { Length: > 0 and <= 256 }) return Problem(400, "Enter your user name and password.");
+            if (name.Length is 0 or > 320 || r.Password is not { Length: > 0 and <= 256 }) return Problem(400, "Enter your user name and password.");
             await using var db = await data.Open();
-            var u = await db.QuerySingleOrDefaultAsync<(int Id, string UserName, string Hash, bool Enabled, bool Locked)?>(
-                "select id, user_name, password_hash, enabled, coalesce(locked_until > now(), false) from admin_user where lower(user_name) = lower(@name)", new { name });
-            var good = Passwords.Verify(u?.Hash, r.Password);
+            // user@domain means the same directory account as DOMAIN\user
+            var at = name.LastIndexOf('@');
+            var lookup = at > 0 ? await db.ExecuteScalarAsync<string?>("select netbios_name from directory where lower(dns_name) = lower(@dns)", new { dns = name[(at + 1)..] }) is { } nb ? $"{nb}\\{name[..at]}" : name : name;
+            var u = await db.QuerySingleOrDefaultAsync<(int Id, string UserName, string? Hash, bool Enabled, bool Locked, int? Directory, Guid? Guid)?>(
+                "select id, user_name, password_hash, enabled, coalesce(locked_until > now(), false), directory_id, ad_guid from admin_user where lower(user_name) = lower(@lookup)", new { lookup });
+            bool good;
+            if (u is { Directory: { } directory, Guid: { } guid, Enabled: true, Locked: false })
+            {
+                try { good = await DirectorySignIn(db, pki, directory, guid, r.Password); }
+                catch (Exception e) when (e is DirectoryException or UntrustedCertificateException or Novell.Directory.Ldap.LdapException)
+                {
+                    log.LogWarning(e, "Directory sign-in could not be checked");
+                    return Problem(503, "The domain controller cannot be reached, so this sign-in cannot be checked. Use a local account, or try again later.");
+                }
+            }
+            else good = Passwords.Verify(u?.Hash, r.Password);
             if (u is not { } user || !good || !user.Enabled || user.Locked)
             {
                 if (u is { } f && !f.Locked && !good)
@@ -83,6 +96,7 @@ public static class Auth
         {
             var me = c.User();
             await using var db = await data.Open();
+            if (me.IsDirectory) return Problem(400, "Your account comes from Active Directory. Change the password in Windows.");
             if (!Passwords.Verify(await db.ExecuteScalarAsync<string>("select password_hash from admin_user where id = @Id", new { me.Id }), r.Current ?? ""))
             {
                 await c.Audit(db, "Change password", "User", me.UserName, false);
@@ -95,6 +109,21 @@ public static class Auth
             await c.Audit(db, "Change password", "User", me.UserName);
             return Results.NoContent();
         }).WithMetadata(new AllowPasswordExpired());
+    }
+
+    static async Task<bool> DirectorySignIn(NpgsqlConnection db, Pki pki, int directory, Guid guid, string password)
+    {
+        if (await db.ExecuteScalarAsync<string?>("select base_dn from directory where id = @directory and sign_in", new { directory }) is not { } baseDn) return false;
+        var settings = (await DirectorySync.Settings(db, pki, directory))!;
+        string dn;
+        using (var link = await DirectoryLink.Open(settings))
+        {
+            var user = await link.FindByGuid(baseDn, guid, ["userAccountControl"]);
+            if (user is null || !DirectoryLink.Enabled(user)) return false;
+            dn = user.Dn;
+        }
+        try { using var check = await DirectoryLink.Open(settings, dn, password); return true; }
+        catch (DirectoryException e) when (e.InvalidCredentials) { return false; }
     }
 
     public static IResult Problem(int status, string message) => Results.Json(new { error = message }, statusCode: status);

@@ -8,6 +8,7 @@ public static class Permissions
     public const string SiteRead = "site.read", SiteManage = "site.manage";
     public const string SecurityRead = "security.read", SecurityManage = "security.manage";
     public const string MonitoringRead = "monitoring.read", AuditRead = "audit.read";
+    public const string DeviceRead = "device.read", DeviceManage = "device.manage";
 
     public static readonly PermissionInfo[] Catalog =
     [
@@ -17,8 +18,8 @@ public static class Permissions
         new(SecurityManage, "Security", "Manage administrative users and roles"),
         new(MonitoringRead, "Monitoring", "View status messages and deployments"),
         new(AuditRead, "Monitoring", "View the audit log"),
-        new("device.read", "Assets", "View devices, collections and inventory"),
-        new("device.manage", "Assets", "Manage devices and collections"),
+        new(DeviceRead, "Assets", "View devices, collections and inventory"),
+        new(DeviceManage, "Assets", "Manage devices and collections"),
         new("app.read", "Software", "View applications and packages"),
         new("app.manage", "Software", "Create and change applications and packages"),
         new("app.deploy", "Software", "Deploy applications and packages"),
@@ -34,6 +35,7 @@ public static class Permissions
     [
         ("Full Administrator", "All permissions, including security.", [All]),
         ("Infrastructure Administrator", "Manages the site, servers and distribution points.", [SiteRead, SiteManage, "content.manage", MonitoringRead, "device.read"]),
+        ("Asset Manager", "Manages devices, collections and agent installation.", [DeviceRead, DeviceManage, MonitoringRead, SiteRead]),
         ("Application Administrator", "Creates and deploys applications.", ["app.read", "app.manage", "app.deploy", "content.manage", "device.read", MonitoringRead, SiteRead]),
         ("Operating System Deployment Manager", "Manages and deploys images and task sequences.", ["osd.read", "osd.manage", "osd.deploy", "app.read", "content.manage", "device.read", MonitoringRead, SiteRead]),
         ("Security Administrator", "Manages administrative users and roles.", [SecurityRead, SecurityManage, AuditRead, SiteRead]),

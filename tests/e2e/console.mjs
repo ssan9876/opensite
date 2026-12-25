@@ -3,6 +3,7 @@
 import { chromium } from 'playwright-core'
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
+import { devices } from './devices.mjs'
 
 const { URL: url = 'https://localhost:8643', SETUP_TOKEN, DB = 'localhost;5441;opensite_test;lab-only-password', SHOTS = 'shots', CHANNEL = 'msedge', SITE_HOST = 'localhost', CONTENT } = process.env
 mkdirSync(SHOTS, { recursive: true })
@@ -14,6 +15,7 @@ page.on('pageerror', e => problems.push('page error: ' + e.message))
 page.on('console', m => { if (m.type() === 'error' && !/status of 4\d\d/.test(m.text())) problems.push('console: ' + m.text()) })
 page.setDefaultTimeout(15000)
 let n = 0
+process.on('uncaughtException', async e => { console.error(e, problems); await page.screenshot({ path: `${SHOTS}/failed.png` }).catch(() => {}); process.exit(1) })
 const shot = name => page.screenshot({ path: `${SHOTS}/${String(++n).padStart(2, '0')}-${name}.png` })
 const fill = (label, v, root = page) => root.getByLabel(label, { exact: true }).fill(v)
 const click = (name, root = page) => root.getByRole('button', { name, exact: true }).click()
@@ -48,13 +50,14 @@ await click('Add User', ribbon); await fill('User name', 'viewer', dialog); awai
 await click('Next >', dialog); await dialog.getByLabel(/Read-only Analyst/).check(); await shot('add-user-roles'); await click('Next >', dialog); await click('Create', dialog); await dialog.getByText('User viewer was created.').waitFor(); await click('Close', dialog.locator('.wizard'))
 await page.getByRole('row', { name: /viewer/ }).click({ button: 'right' }); await page.getByRole('menu').waitFor(); await shot('context-menu'); await page.keyboard.press('Escape')
 await page.getByRole('row', { name: /viewer/ }).dblclick(); await dialog.getByLabel('Display name').fill('Vic the Viewer'); await click('OK', dialog); await page.getByRole('cell', { name: 'Vic the Viewer' }).waitFor()
-await page.getByRole('row', { name: /^admin / }).click(); assert(await ribbon.getByRole('button', { name: 'Delete' }).isDisabled(), 'own account must not be deletable')
+await page.getByRole('row', { name: /^admin admin/ }).click(); assert(await ribbon.getByRole('button', { name: 'Delete' }).isDisabled(), 'own account must not be deletable')
 await tree.getByRole('button', { name: 'Security Roles' }).click(); await click('Create Role', ribbon); await fill('Name', 'Helpdesk', dialog); await dialog.getByLabel('View site settings and servers').check(); await click('Create', dialog); await page.getByRole('row', { name: /Helpdesk/ }).waitFor(); await shot('roles')
 await tree.getByRole('button', { name: 'Software Library' }).click(); await shot('library')
 await tree.getByRole('button', { name: 'Operating Systems' }).click(); await tree.getByRole('button', { name: 'Task Sequences' }).click(); await page.getByText(/Planned for phase/).waitFor()
 await tree.getByRole('button', { name: 'Monitoring' }).click(); await tree.getByRole('button', { name: 'System Status' }).click()
 if (!(await tree.getByRole('button', { name: 'Audit Log' }).isVisible())) await tree.getByRole('button', { name: 'System Status' }).click()
 await tree.getByRole('button', { name: 'Audit Log' }).click(); await page.getByRole('row', { name: /Create role/ }).first().click(); await shot('audit')
+await devices({ page, tree, ribbon, dialog, fill, click, shot, work: process.env.WORK ?? SHOTS })
 
 await page.getByRole('button', { name: /admin ▾/ }).click(); await page.getByRole('menuitem', { name: 'Sign out' }).click()
 await fill('User name', 'viewer'); await fill('Password', 'temporary pass 12'); await click('Sign in')

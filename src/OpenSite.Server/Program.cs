@@ -1,7 +1,11 @@
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Dapper;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.Extensions.FileProviders;
+using Microsoft.AspNetCore.Server.Kestrel.Https;
+using OpenSite.Protocol;
 using OpenSite.Server;
 using OpenSite.Server.Api;
 
@@ -33,8 +37,8 @@ try
             await using var data = new Database(new DataDirectory());
             await using var db = await data.Open();
             var temporary = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(10)).ToLowerInvariant();
-            var n = await db.ExecuteAsync("update admin_user set password_hash = @hash, must_change_password = true, enabled = true, failed_count = 0, locked_until = null where lower(user_name) = lower(@user)", new { hash = Passwords.Hash(temporary), user = args[1] });
-            if (n == 0) { Console.Error.WriteLine("No such user."); return 1; }
+            var n = await db.ExecuteAsync("update admin_user set password_hash = @hash, must_change_password = true, enabled = true, failed_count = 0, locked_until = null where lower(user_name) = lower(@user) and directory_id is null", new { hash = Passwords.Hash(temporary), user = args[1] });
+            if (n == 0) { Console.Error.WriteLine("No local user has this name."); return 1; }
             await db.ExecuteAsync("delete from session where user_id = (select id from admin_user where lower(user_name) = lower(@user))", new { user = args[1] });
             await db.ExecuteAsync("insert into audit_log (user_name, action, object_type, object_name) values ('command line', 'Reset password', 'User', @user)", new { user = args[1] });
             Console.WriteLine($"Temporary password: {temporary}");
@@ -67,13 +71,15 @@ public static class ServerApp
         b.Services.AddSystemd();
         b.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
         var pki = new Pki(data);
-        b.Services.AddSingleton(data).AddSingleton(pki).AddSingleton<Database>().AddSingleton<SetupEngine>();
+        b.Services.AddSingleton(data).AddSingleton(pki).AddSingleton<Database>().AddSingleton<SetupEngine>().AddSingleton<Notifier>().AddSingleton(new Listener(port));
+        b.Services.AddSingleton<CollectionEvaluator>().AddHostedService(s => s.GetRequiredService<CollectionEvaluator>());
+        b.Services.AddSingleton<DirectorySync>().AddHostedService(s => s.GetRequiredService<DirectorySync>());
         b.Services.AddHostedService<Maintenance>();
         b.WebHost.UseKestrelHttpsConfiguration().ConfigureKestrel(k =>
         {
             k.AddServerHeader = false;
             k.Limits.MaxRequestBodySize = 1024 * 1024;
-            k.ListenAnyIP(port, l => l.UseHttps(h => h.ServerCertificateSelector = (_, _) => pki.ServerCertificate));
+            k.ListenAnyIP(port, l => l.UseHttps(new TlsHandshakeCallbackOptions { OnConnection = c => ValueTask.FromResult(Tls(pki, c.ClientHelloInfo.ServerName)) }));
         });
         var app = b.Build();
         var log = app.Logger;
@@ -97,6 +103,7 @@ public static class ServerApp
         app.UseRouting();
         app.Use(async (c, next) =>
         {
+            if (c.Request.Path.StartsWithSegments("/mp")) { await ClientApi.Gate(c, next); return; }
             if (!c.Request.Path.StartsWithSegments("/api")) { await next(); return; }
             var ep = c.GetEndpoint();
             // Browsers cannot add this header from another site, which blocks forged requests
@@ -118,6 +125,9 @@ public static class ServerApp
         SetupApi.Map(api);
         Auth.Map(api);
         AdminApi.Map(api);
+        DeviceApi.Map(api);
+        DirectoryApi.Map(api);
+        ClientApi.Map(app);
         app.Map("/api/{**rest}", () => Auth.Problem(404, "Not found.")).WithMetadata(new AnonymousApi());
 
         var files = new ManifestEmbeddedFileProvider(typeof(ServerApp).Assembly, "wwwroot");
@@ -138,6 +148,18 @@ public static class ServerApp
             log.LogWarning("This server is not set up yet. Open https://{Host}:{Port}/ and enter the setup code from {File}", System.Net.Dns.GetHostName(), port, data.TokenFile);
         }
         return app;
+    }
+
+    /// <summary>Agents ask for a fixed server name, and only they are asked for a certificate. Browsers never see a certificate prompt.</summary>
+    static SslServerAuthenticationOptions Tls(Pki pki, string name)
+    {
+        if (name != SiteClient.TlsName) return new() { ServerCertificate = pki.ServerCertificate };
+        return new()
+        {
+            ServerCertificate = pki.SiteCertificate, ClientCertificateRequired = true,
+            // No certificate is allowed here for enrolment; ClientApi.Gate refuses it everywhere else
+            RemoteCertificateValidationCallback = (_, cert, _, _) => cert is null || cert is X509Certificate2 c && Trust.IssuedBy(c, pki.CaPublic, Trust.ClientAuth)
+        };
     }
 
     static Task Deny(HttpContext c, int status, string message)

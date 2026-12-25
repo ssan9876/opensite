@@ -38,10 +38,10 @@ function Tree({ nodes, me, current, open, toggle, go, depth = 0 }: { nodes: Node
 }
 
 function Details({ node, row }: { node: Node; row: any }) {
-  const tabs = node.details!(row), names = Object.keys(tabs), [tab, setTab] = useState(names[0]), on = names.includes(tab) ? tab : names[0]
+  const tabs = node.details!(row), names = Object.keys(tabs), [tab, setTab] = useState(names[0]), on = names.includes(tab) ? tab : names[0], shown = tabs[on]
   return <>
     <h2>{node.title!(row)}</h2>
-    <div className="panel" role="tabpanel"><dl className="props">{tabs[on].map(([k, v], i) => <div key={i}><dt>{k}</dt><dd>{v}</dd></div>)}</dl></div>
+    <div className="panel" role="tabpanel">{Array.isArray(shown) ? <dl className="props">{shown.map(([k, v], i) => <div key={i}><dt>{k}</dt><dd>{v}</dd></div>)}</dl> : shown}</div>
     <div className="tabs" role="tablist">{names.map(n => <button key={n} type="button" role="tab" aria-selected={n === on} onClick={() => setTab(n)}>{n}</button>)}</div>
   </>
 }
@@ -51,7 +51,7 @@ const wait = (label: string) => <p className="empty" role="status">{label}</p>
 export function Shell({ me, site, signOut, reloadSite }: { me: Me; site: any; signOut: () => void; reloadSite: () => void }) {
   const [at, setAt] = useState(() => { const h = location.hash.slice(2); return trail(h).length ? h : can(me, 'site.read') ? 'sites' : 'assets' })
   const path = trail(at), node = path[path.length - 1], ws = path[0]
-  const [open, setOpen] = useState(() => new Set(['site-config', 'security', 'system-status', 'osd', 'appmgmt']))
+  const [open, setOpen] = useState(() => new Set(['site-config', 'client-install', 'security', 'system-status', 'osd', 'appmgmt']))
   const [rows, setRows] = useState<any[] | null>(null), [error, setError] = useState(''), [sel, setSel] = useState<any>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null), [dialog, setDialog] = useState<ReactNode>(null)
   const [navW, navSplit] = useSplit('nav', 270, 'x', 180, 480), [detH, detSplit] = useSplit('detail', 230, 'y', 110, 520)
@@ -61,6 +61,7 @@ export function Shell({ me, site, signOut, reloadSite }: { me: Me; site: any; si
     try { const r = await node.load(); setRows(r); setSel((s: any) => (s && r.find(x => x.id === s.id)) ?? null); setError('') } catch (e: any) { setError(e.message) }
   }, [at])
   useEffect(() => { let live = true; if (live) load(); return () => { live = false } }, [load])
+  useEffect(() => { if (!node.poll) return; const t = setInterval(() => { if (!document.hidden) load() }, node.poll * 1000); return () => clearInterval(t) }, [load])
   useEffect(() => { const f = () => { const h = location.hash.slice(2); if (trail(h).length) go(h) }; addEventListener('hashchange', f); return () => removeEventListener('hashchange', f) })
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (e.key === 'F5' && !e.ctrlKey) { e.preventDefault(); load() } }

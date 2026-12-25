@@ -46,6 +46,20 @@ public static class WindowsInstaller
         if (Run(exe, args) is var code and not 0) throw new InvalidOperationException($"{what} failed with code {code}.");
     }
 
+    /// <summary>Windows lets every user create folders in ProgramData, so someone could have prepared this one with their own files or access.</summary>
+    static void CheckDataFolder()
+    {
+        var root = new DirectoryInfo(Environment.GetEnvironmentVariable("OPENSITE_DATA") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "OpenSite"));
+        if (!root.Exists) return;
+        var acl = root.GetAccessControl();
+        var owner = (SecurityIdentifier?)acl.GetOwner(typeof(SecurityIdentifier));
+        using var me = WindowsIdentity.GetCurrent();
+        bool Trusted(SecurityIdentifier? s) => s is not null && (s.IsWellKnown(WellKnownSidType.LocalSystemSid) || s.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) || s == me.User);
+        if ((root.Attributes & FileAttributes.ReparsePoint) != 0 || !Trusted(owner) || !acl.AreAccessRulesProtected
+            || acl.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<System.Security.AccessControl.FileSystemAccessRule>().Any(r => r.AccessControlType == System.Security.AccessControl.AccessControlType.Allow && !Trusted((SecurityIdentifier)r.IdentityReference)))
+            throw new InvalidOperationException($"{root.FullName} already exists and other users may have access to it. Check its contents, then rename or delete it and run setup again.");
+    }
+
     static void StopService()
     {
         Run("sc.exe", "stop", Service);
@@ -58,6 +72,7 @@ public static class WindowsInstaller
     public static int Install(bool openBrowser)
     {
         if (Relaunch(openBrowser ? "install" : "install --quiet") is { } code) return code;
+        CheckDataFolder();
         var upgrade = Run("sc.exe", "query", Service) == 0;
         if (upgrade) { Console.WriteLine("Stopping the current version..."); StopService(); }
         Directory.CreateDirectory(Path.GetDirectoryName(Target)!);

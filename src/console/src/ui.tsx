@@ -20,11 +20,15 @@ export const Text = ({ label, value, onChange, error, hint, type = 'text', ...re
   <Field label={label} error={error} hint={hint}>{id => <input id={id} type={type} value={value} onChange={e => onChange(e.target.value)} aria-invalid={!!error} spellCheck={false} {...rest} />}</Field>
 )
 
-export function Dialog({ title, onClose, children, footer, wide, busy }: { title: string; onClose: () => void; children: ReactNode; footer: ReactNode; wide?: boolean; busy?: boolean }) {
+export const Select = ({ label, value, onChange, options, error, hint }: { label: string; value: string; onChange: (v: string) => void; options: [string, string][]; error?: string; hint?: string }) => (
+  <Field label={label} error={error} hint={hint}>{id => <select id={id} value={value} onChange={e => onChange(e.target.value)}>{options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>}</Field>
+)
+
+export function Dialog({ title, onClose, children, footer, wide, full, busy }: { full?: boolean; title: string; onClose: () => void; children: ReactNode; footer: ReactNode; wide?: boolean; busy?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => { const d = ref.current!; if (!d.open) d.showModal(); return () => d.close() }, [])
   return (
-    <dialog ref={ref} className={wide ? 'wide' : ''} aria-label={title} onCancel={e => { e.preventDefault(); if (!busy) onClose() }}>
+    <dialog ref={ref} className={full ? 'full' : wide ? 'wide' : ''} aria-label={title} onCancel={e => { e.preventDefault(); if (!busy) onClose() }}>
       <header><h2>{title}</h2><button type="button" className="x" aria-label="Close" disabled={busy} onClick={onClose}>×</button></header>
       {children}
       <footer>{footer}</footer>

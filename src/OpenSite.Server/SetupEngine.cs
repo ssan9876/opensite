@@ -108,6 +108,16 @@ public sealed partial class SetupEngine(DataDirectory data, Pki pki)
         return e;
     }
 
+    /// <summary>Adds or refreshes the built-in roles, so an upgraded site has the same ones as a new site. A custom role with the same name is left alone.</summary>
+    public static async Task SyncRoles(NpgsqlConnection db, NpgsqlTransaction? tx = null)
+    {
+        foreach (var (name, description, permissions) in Permissions.BuiltInRoles)
+            await db.ExecuteAsync("""
+                insert into security_role (name, description, built_in, permissions) values (@name, @description, true, @permissions)
+                on conflict (lower(name)) do update set description = excluded.description, permissions = excluded.permissions where security_role.built_in
+                """, new { name, description, permissions }, tx);
+    }
+
     public async Task Install(SetupRequest r, Action<string> progress)
     {
         await Gate.WaitAsync();
@@ -139,8 +149,7 @@ public sealed partial class SetupEngine(DataDirectory data, Pki pki)
             await using (var tx = await db.BeginTransactionAsync())
             {
                 await db.ExecuteAsync("insert into site (code, name) values (@SiteCode, @SiteName)", r, tx);
-                foreach (var (name, description, permissions) in Permissions.BuiltInRoles)
-                    await db.ExecuteAsync("insert into security_role (name, description, built_in, permissions) values (@name, @description, true, @permissions)", new { name, description, permissions }, tx);
+                await SyncRoles(db, tx);
                 var uid = await db.ExecuteScalarAsync<int>("insert into admin_user (user_name, display_name, password_hash) values (@UserName, @UserName, @hash) returning id",
                     new { r.Admin.UserName, hash = Passwords.Hash(r.Admin.Password) }, tx);
                 await db.ExecuteAsync("insert into admin_user_role select @uid, id from security_role where name = 'Full Administrator'", new { uid }, tx);
