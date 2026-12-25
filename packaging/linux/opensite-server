@@ -1,0 +1,5 @@
+#!/bin/sh
+# Runs server commands as the service account, so files keep the right owner.
+export OPENSITE_DATA=/var/lib/opensite DOTNET_BUNDLE_EXTRACT_BASE_DIR=/var/cache/opensite
+if [ "$(id -u)" = 0 ]; then exec runuser -u opensite -- /usr/lib/opensite/opensite-server "$@"; fi
+exec /usr/lib/opensite/opensite-server "$@"

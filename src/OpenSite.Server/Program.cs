@@ -1,0 +1,148 @@
+using System.Text.Json;
+using Dapper;
+using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.Extensions.FileProviders;
+using OpenSite.Server;
+using OpenSite.Server.Api;
+
+var command = args.FirstOrDefault() ?? (OperatingSystem.IsWindows() && Path.GetFileNameWithoutExtension(Environment.ProcessPath)!.Contains("setup", StringComparison.OrdinalIgnoreCase) ? "install" : "run");
+try
+{
+    switch (command)
+    {
+        case "run":
+            await ServerApp.Build(new DataDirectory(), int.TryParse(Environment.GetEnvironmentVariable("OPENSITE_PORT"), out var p) ? p : DataDirectory.DefaultPort).RunAsync();
+            return 0;
+        case "install" when OperatingSystem.IsWindows(): return WindowsInstaller.Install(!args.Contains("--quiet"));
+        case "uninstall" when OperatingSystem.IsWindows(): return WindowsInstaller.Uninstall();
+        case "setup":
+        {
+            var i = Array.IndexOf(args, "--answer-file");
+            if (i < 0 || i + 1 >= args.Length) { Console.Error.WriteLine("Usage: opensite-server setup --answer-file <file.json, or - for standard input>"); return 2; }
+            var request = JsonSerializer.Deserialize<SetupRequest>(args[i + 1] == "-" ? Console.OpenStandardInput() : File.OpenRead(args[i + 1]), DataDirectory.Json) ?? throw new SetupException("The answer file is empty.");
+            var data = new DataDirectory();
+            var engine = new SetupEngine(data, new Pki(data));
+            foreach (var c in engine.Prerequisites()) Console.WriteLine($"[{c.Status}] {c.Name}: {c.Detail} {c.Fix}");
+            await engine.Install(request, s => Console.WriteLine(s + "..."));
+            Console.WriteLine($"Site {request.SiteCode} is ready at https://{request.HostName}:{DataDirectory.DefaultPort}/");
+            return 0;
+        }
+        case "reset-password":
+        {
+            if (args.Length < 2) { Console.Error.WriteLine("Usage: opensite-server reset-password <user>"); return 2; }
+            await using var data = new Database(new DataDirectory());
+            await using var db = await data.Open();
+            var temporary = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(10)).ToLowerInvariant();
+            var n = await db.ExecuteAsync("update admin_user set password_hash = @hash, must_change_password = true, enabled = true, failed_count = 0, locked_until = null where lower(user_name) = lower(@user)", new { hash = Passwords.Hash(temporary), user = args[1] });
+            if (n == 0) { Console.Error.WriteLine("No such user."); return 1; }
+            await db.ExecuteAsync("delete from session where user_id = (select id from admin_user where lower(user_name) = lower(@user))", new { user = args[1] });
+            await db.ExecuteAsync("insert into audit_log (user_name, action, object_type, object_name) values ('command line', 'Reset password', 'User', @user)", new { user = args[1] });
+            Console.WriteLine($"Temporary password: {temporary}");
+            return 0;
+        }
+        case "fingerprint":
+        {
+            var print = new Pki(new DataDirectory()).ServerCertificate.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256);
+            foreach (var row in print.Chunk(16)) Console.WriteLine(string.Join(":", row.Chunk(2).Select(x => new string(x))));
+            return 0;
+        }
+        case "version": Console.WriteLine(Info.Version); return 0;
+        default:
+            Console.Error.WriteLine("Commands: run, setup --answer-file <file>, reset-password <user>, fingerprint, version" + (OperatingSystem.IsWindows() ? ", install [--quiet], uninstall" : ""));
+            return 2;
+    }
+}
+catch (Exception e) when (command != "run" && e is SetupException or InvalidOperationException or IOException or UnauthorizedAccessException or JsonException or Npgsql.NpgsqlException)
+{
+    Console.Error.WriteLine("Error: " + e.Message);
+    return 1;
+}
+
+public static class ServerApp
+{
+    public static WebApplication Build(DataDirectory data, int port)
+    {
+        var b = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
+        b.Services.AddWindowsService(o => o.ServiceName = "OpenSiteServer");
+        b.Services.AddSystemd();
+        b.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
+        var pki = new Pki(data);
+        b.Services.AddSingleton(data).AddSingleton(pki).AddSingleton<Database>().AddSingleton<SetupEngine>();
+        b.Services.AddHostedService<Maintenance>();
+        b.WebHost.UseKestrelHttpsConfiguration().ConfigureKestrel(k =>
+        {
+            k.AddServerHeader = false;
+            k.Limits.MaxRequestBodySize = 1024 * 1024;
+            k.ListenAnyIP(port, l => l.UseHttps(h => h.ServerCertificateSelector = (_, _) => pki.ServerCertificate));
+        });
+        var app = b.Build();
+        var log = app.Logger;
+
+        app.UseExceptionHandler(e => e.Run(async c =>
+        {
+            // Details go to the log only
+            log.LogError(c.Features.Get<IExceptionHandlerFeature>()?.Error, "Request failed: {Path}", c.Request.Path);
+            c.Response.StatusCode = 500;
+            await c.Response.WriteAsJsonAsync(new { error = "The server could not complete the request. See the server log." });
+        }));
+        app.Use((c, next) =>
+        {
+            var h = c.Response.Headers;
+            h["X-Content-Type-Options"] = "nosniff";
+            h["Referrer-Policy"] = "no-referrer";
+            h["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+            if (c.Request.Path.StartsWithSegments("/api")) h.CacheControl = "no-store";
+            return next();
+        });
+        app.UseRouting();
+        app.Use(async (c, next) =>
+        {
+            if (!c.Request.Path.StartsWithSegments("/api")) { await next(); return; }
+            var ep = c.GetEndpoint();
+            // Browsers cannot add this header from another site, which blocks forged requests
+            if (!HttpMethods.IsGet(c.Request.Method) && c.Request.Headers["X-OpenSite"] != "1") { await Deny(c, 400, "Missing X-OpenSite header."); return; }
+            var db = c.RequestServices.GetRequiredService<Database>();
+            var setup = c.Request.Path.StartsWithSegments("/api/setup");
+            if (!setup && !db.IsConfigured) { await Deny(c, 409, "This server has not been set up yet."); return; }
+            if (ep is null || ep.Metadata.GetMetadata<AnonymousApi>() is not null) { await next(); return; }
+            if (await Auth.Load(c, db) is not { } user) { await Deny(c, 401, "Sign in to continue."); return; }
+            c.Items["user"] = user;
+            var expiredOk = ep.Metadata.GetMetadata<AllowPasswordExpired>() is not null;
+            if (user.MustChangePassword && !expiredOk) { await Deny(c, 403, "Change your password first."); return; }
+            // Fail closed: an endpoint that declares no permission is refused rather than left open
+            var needs = ep.Metadata.GetMetadata<Requires>();
+            if (needs is null ? !expiredOk : !Permissions.Has(user.Permissions, needs.Permission)) { await Deny(c, 403, "You do not have permission to do this."); return; }
+            await next();
+        });
+        var api = app.MapGroup("/api");
+        SetupApi.Map(api);
+        Auth.Map(api);
+        AdminApi.Map(api);
+        app.Map("/api/{**rest}", () => Auth.Problem(404, "Not found.")).WithMetadata(new AnonymousApi());
+
+        var files = new ManifestEmbeddedFileProvider(typeof(ServerApp).Assembly, "wwwroot");
+        app.UseStaticFiles(new StaticFileOptions { FileProvider = files });
+        app.MapFallback(async c =>
+        {
+            var index = files.GetFileInfo("index.html");
+            if (!index.Exists) { c.Response.StatusCode = 404; await c.Response.WriteAsync("The web console was not included in this build."); return; }
+            c.Response.ContentType = "text/html; charset=utf-8";
+            c.Response.Headers.CacheControl = "no-cache";
+            await using var s = index.CreateReadStream();
+            await s.CopyToAsync(c.Response.Body);
+        });
+
+        if (data.LoadConfig() is null)
+        {
+            data.SetupToken();
+            log.LogWarning("This server is not set up yet. Open https://{Host}:{Port}/ and enter the setup code from {File}", System.Net.Dns.GetHostName(), port, data.TokenFile);
+        }
+        return app;
+    }
+
+    static Task Deny(HttpContext c, int status, string message)
+    {
+        c.Response.StatusCode = status;
+        return c.Response.WriteAsJsonAsync(new { error = message });
+    }
+}

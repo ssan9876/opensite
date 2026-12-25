@@ -1,0 +1,28 @@
+import { useCallback, useEffect, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { api, Me, setSignedOutHandler } from './api'
+import { SetupWizard } from './SetupWizard'
+import { fetchSite, Shell } from './Shell'
+import { ChangePassword, SignIn } from './SignIn'
+import './styles.css'
+
+function App() {
+  const [state, setState] = useState<{ configured: boolean; version: string } | null>(null), [me, setMe] = useState<Me | null>(null), [ready, setReady] = useState(false), [site, setSite] = useState<any>(null), [error, setError] = useState('')
+  const start = useCallback(async () => {
+    setError('')
+    try {
+      const s = await api('GET', '/setup/state'); setState(s)
+      if (s.configured) { fetchSite().then(setSite).catch(() => {}); try { setMe(await api<Me>('GET', '/me')) } catch (e: any) { if (e.status !== 401) throw e } }
+      setReady(true)
+    } catch (e: any) { setError(e.message) }
+  }, [])
+  useEffect(() => { setSignedOutHandler(() => setMe(null)); start() }, [start])
+  const signOut = async () => { try { await api('POST', '/logout') } catch { /* the session has already ended */ } setMe(null) }
+  if (error) return <div className="center"><div className="card signin"><header><h1>OpenSite Console</h1></header><p className="banner error" role="alert">{error}</p><footer><button className="primary" onClick={start}>Try again</button></footer></div></div>
+  if (!ready || !state) return <div className="center" role="status">Connecting…</div>
+  if (!state.configured) return <SetupWizard version={state.version} onDone={start} />
+  if (!me) return <SignIn onSignedIn={m => { setMe(m); fetchSite().then(setSite).catch(() => {}) }} />
+  if (me.mustChangePassword) return <div className="center"><ChangePassword forced onClose={() => { if (me.mustChangePassword) api('GET', '/me').then(m => m.mustChangePassword ? signOut() : setMe(m)).catch(() => setMe(null)) }} onChanged={() => {}} /></div>
+  return <Shell key={me.id} me={me} site={site} signOut={signOut} reloadSite={() => fetchSite().then(setSite)} />
+}
+createRoot(document.getElementById('root')!).render(<App />)

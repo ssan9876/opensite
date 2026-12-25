@@ -1,0 +1,237 @@
+using Dapper;
+using Npgsql;
+
+namespace OpenSite.Server.Api;
+
+public sealed record UserInput(string? UserName, string? DisplayName, bool Enabled, int[]? RoleIds, string? Password);
+public sealed record ResetInput(string? Password);
+public sealed record RoleInput(string? Name, string? Description, string[]? Permissions);
+public sealed record SiteInput(string? Name);
+
+public static class AdminApi
+{
+    static RouteHandlerBuilder Needs(this RouteHandlerBuilder b, string permission) => b.WithMetadata(new Requires(permission));
+
+    public static void Map(RouteGroupBuilder api)
+    {
+        api.MapGet("/ping", async (Database data) =>
+        {
+            await using var db = await data.Open();
+            var s = await db.QuerySingleAsync<(string Code, string Name)>("select code, name from site");
+            return new { product = "OpenSite", version = Info.Version, siteCode = s.Code, siteName = s.Name };
+        }).WithMetadata(new AnonymousApi());
+
+        api.MapGet("/site", async (Database data, Pki pki) =>
+        {
+            await using var db = await data.Open();
+            var s = await db.QuerySingleAsync<(string Code, string Name, DateTime Created)>("select code, name, created_at from site");
+            var cfg = data.Config!;
+            return new
+            {
+                s.Code, s.Name, s.Created, cfg.HostName, cfg.ContentPath, Info.Version, Info.Platform,
+                Database = $"{cfg.Database.Name} on {cfg.Database.Host}:{cfg.Database.Port}", DatabaseVersion = db.PostgreSqlVersion.ToString(),
+                SchemaVersion = await db.ExecuteScalarAsync<int>("select max(version) from schema_version"),
+                CertificateExpires = pki.ServerCertificate.NotAfter.ToUniversalTime(),
+                CertificateFingerprint = pki.ServerCertificate.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256)
+            };
+        }).Needs(Permissions.SiteRead);
+
+        api.MapPut("/site", async (SiteInput r, HttpContext c, Database data) =>
+        {
+            if (string.IsNullOrWhiteSpace(r.Name) || r.Name.Length > 100) return Auth.Problem(400, "Enter a name of up to 100 characters.");
+            await using var db = await data.Open();
+            await db.ExecuteAsync("update site set name = @name", new { name = r.Name.Trim() });
+            await c.Audit(db, "Rename site", "Site", data.Config!.SiteCode, detail: r.Name.Trim());
+            return Results.NoContent();
+        }).Needs(Permissions.SiteManage);
+
+        api.MapGet("/site-systems", async (Database data) =>
+        {
+            await using var db = await data.Open();
+            return await db.QueryAsync("""
+                select s.id, s.host_name as "hostName", s.platform, s.version, s.created_at as "createdAt", s.last_seen as "lastSeen",
+                    case when s.last_seen > now() - interval '3 minutes' then 'OK' else 'Not reporting' end as status,
+                    array(select role from site_system_role r where r.system_id = s.id order by role) as roles from site_system s order by host_name
+                """);
+        }).Needs(Permissions.SiteRead);
+
+        api.MapGet("/status-messages", async (Database data, long? before) =>
+        {
+            await using var db = await data.Open();
+            return await db.QueryAsync("""select id, at, severity, component, host_name as "hostName", message from status_message where @before::bigint is null or id < @before order by id desc limit 500""", new { before });
+        }).Needs(Permissions.MonitoringRead);
+
+        api.MapGet("/audit", async (Database data, long? before) =>
+        {
+            await using var db = await data.Open();
+            return await db.QueryAsync("""
+                select id, at, user_name as "userName", action, object_type as "objectType", object_name as "objectName", case when success then 'Success' else 'Failed' end as result,
+                    client_ip as "clientIp", detail from audit_log where @before::bigint is null or id < @before order by id desc limit 500
+                """, new { before });
+        }).Needs(Permissions.AuditRead);
+
+        api.MapGet("/permissions", () => Permissions.Catalog).Needs(Permissions.SecurityRead);
+        MapRoles(api);
+        MapUsers(api);
+    }
+
+    static void MapRoles(RouteGroupBuilder api)
+    {
+        api.MapGet("/roles", async (Database data) =>
+        {
+            await using var db = await data.Open();
+            return await db.QueryAsync("""
+                select r.id, r.name, r.description, r.built_in as "builtIn", r.permissions, (select count(*)::int from admin_user_role u where u.role_id = r.id) as members from security_role r order by r.name
+                """);
+        }).Needs(Permissions.SecurityRead);
+
+        static string? Check(RoleInput r, CurrentUser me) =>
+            string.IsNullOrWhiteSpace(r.Name) || r.Name.Length > 80 ? "Enter a name of up to 80 characters."
+            : r.Permissions is not { Length: > 0 } p ? "Select at least one permission."
+            : p.Any(x => Permissions.Catalog.All(k => k.Id != x)) ? "The role contains an unknown permission."
+            : !Permissions.Covers(me.Permissions, p) ? "You cannot grant permissions that you do not have." : null;
+
+        api.MapPost("/roles", async (RoleInput r, HttpContext c, Database data) =>
+        {
+            if (Check(r, c.User()) is { } bad) return Auth.Problem(400, bad);
+            await using var db = await data.Open();
+            return await Unique("A role with this name already exists.", async () =>
+            {
+                var id = await db.ExecuteScalarAsync<int>("insert into security_role (name, description, permissions) values (@Name, @Description, @Permissions) returning id",
+                    new { Name = r.Name!.Trim(), Description = r.Description ?? "", Permissions = r.Permissions!.Distinct().ToArray() });
+                await c.Audit(db, "Create role", "Role", r.Name!.Trim(), detail: string.Join(", ", r.Permissions!));
+                return Results.Ok(new { id });
+            });
+        }).Needs(Permissions.SecurityManage);
+
+        api.MapPut("/roles/{id:int}", async (int id, RoleInput r, HttpContext c, Database data) =>
+        {
+            if (Check(r, c.User()) is { } bad) return Auth.Problem(400, bad);
+            await using var db = await data.Open();
+            var old = await db.QuerySingleOrDefaultAsync<(bool BuiltIn, string[] Permissions)?>("select built_in, permissions from security_role where id = @id", new { id });
+            if (old is not { } o) return Auth.Problem(404, "The role no longer exists.");
+            if (o.BuiltIn) return Auth.Problem(400, "Built-in roles cannot be changed. Create a new role instead.");
+            if (!Permissions.Covers(c.User().Permissions, o.Permissions)) return Auth.Problem(403, "This role has permissions that you do not have.");
+            return await Unique("A role with this name already exists.", async () =>
+            {
+                await db.ExecuteAsync("update security_role set name = @Name, description = @Description, permissions = @Permissions where id = @id",
+                    new { id, Name = r.Name!.Trim(), Description = r.Description ?? "", Permissions = r.Permissions!.Distinct().ToArray() });
+                await c.Audit(db, "Change role", "Role", r.Name!.Trim(), detail: string.Join(", ", r.Permissions!));
+                return Results.NoContent();
+            });
+        }).Needs(Permissions.SecurityManage);
+
+        api.MapDelete("/roles/{id:int}", async (int id, HttpContext c, Database data) =>
+        {
+            await using var db = await data.Open();
+            var old = await db.QuerySingleOrDefaultAsync<(string Name, bool BuiltIn, string[] Permissions)?>("select name, built_in, permissions from security_role where id = @id", new { id });
+            if (old is not { } o) return Auth.Problem(404, "The role no longer exists.");
+            if (o.BuiltIn) return Auth.Problem(400, "Built-in roles cannot be deleted.");
+            if (!Permissions.Covers(c.User().Permissions, o.Permissions)) return Auth.Problem(403, "This role has permissions that you do not have.");
+            try { await db.ExecuteAsync("delete from security_role where id = @id", new { id }); }
+            catch (PostgresException e) when (e.SqlState is PostgresErrorCodes.ForeignKeyViolation or PostgresErrorCodes.RestrictViolation)
+            { return Auth.Problem(400, "This role is still assigned to users."); }
+            await c.Audit(db, "Delete role", "Role", o.Name);
+            return Results.NoContent();
+        }).Needs(Permissions.SecurityManage);
+    }
+
+    static void MapUsers(RouteGroupBuilder api)
+    {
+        api.MapGet("/admin-users", async (Database data) =>
+        {
+            await using var db = await data.Open();
+            return await db.QueryAsync("""
+                select u.id, u.user_name as "userName", u.display_name as "displayName", u.enabled, u.created_at as "createdAt", u.last_login as "lastLogin", u.must_change_password as "mustChangePassword",
+                    case when not u.enabled then 'Disabled' when u.locked_until > now() then 'Locked' else 'Enabled' end as status,
+                    array(select r.name from security_role r join admin_user_role ur on ur.role_id = r.id where ur.user_id = u.id order by r.name) as roles,
+                    array(select ur.role_id from admin_user_role ur where ur.user_id = u.id) as "roleIds" from admin_user u order by u.user_name
+                """);
+        }).Needs(Permissions.SecurityRead);
+
+        api.MapPost("/admin-users", async (UserInput r, HttpContext c, Database data) =>
+        {
+            var name = r.UserName?.Trim() ?? "";
+            if (!SetupEngine.UserPattern().IsMatch(name)) return Auth.Problem(400, "Use up to 64 letters, digits, dots, dashes and underscores for the user name.");
+            if (Passwords.Problem(r.Password, name) is { } p) return Auth.Problem(400, p);
+            await using var db = await data.Open();
+            await using var tx = await db.BeginTransactionAsync();
+            if (await RoleProblem(db, tx, r.RoleIds, c.User()) is { } bad) return Auth.Problem(400, bad);
+            return await Unique("A user with this name already exists.", async () =>
+            {
+                var id = await db.ExecuteScalarAsync<int>("insert into admin_user (user_name, display_name, password_hash, enabled, must_change_password) values (@name, @display, @hash, @Enabled, true) returning id",
+                    new { name, display = r.DisplayName?.Trim() is { Length: > 0 } d ? d : name, hash = Passwords.Hash(r.Password!), r.Enabled }, tx);
+                await SetRoles(db, tx, id, r.RoleIds!);
+                await c.Audit(db, "Create user", "User", name, tx: tx);
+                await tx.CommitAsync();
+                return Results.Ok(new { id });
+            });
+        }).Needs(Permissions.SecurityManage);
+
+        api.MapPut("/admin-users/{id:int}", (int id, UserInput r, HttpContext c, Database data) => Change(id, c, data, "Change user", async (db, tx, name) =>
+        {
+            if (id == c.User().Id && !r.Enabled) return "You cannot disable your own account.";
+            if (await RoleProblem(db, tx, r.RoleIds, c.User()) is { } bad) return bad;
+            await db.ExecuteAsync("update admin_user set display_name = @display, enabled = @Enabled, locked_until = null, failed_count = 0 where id = @id",
+                new { id, display = r.DisplayName?.Trim() is { Length: > 0 } d ? d : name, r.Enabled }, tx);
+            await SetRoles(db, tx, id, r.RoleIds!);
+            if (!r.Enabled) await db.ExecuteAsync("delete from session where user_id = @id", new { id }, tx);
+            return null;
+        })).Needs(Permissions.SecurityManage);
+
+        api.MapPost("/admin-users/{id:int}/password", (int id, ResetInput r, HttpContext c, Database data) => Change(id, c, data, "Reset password", async (db, tx, name) =>
+        {
+            if (id == c.User().Id) return "Use \"Change password\" for your own account.";
+            if (Passwords.Problem(r.Password, name) is { } p) return p;
+            await db.ExecuteAsync("update admin_user set password_hash = @hash, must_change_password = true, locked_until = null, failed_count = 0 where id = @id", new { id, hash = Passwords.Hash(r.Password!) }, tx);
+            await db.ExecuteAsync("delete from session where user_id = @id", new { id }, tx);
+            return null;
+        })).Needs(Permissions.SecurityManage);
+
+        api.MapDelete("/admin-users/{id:int}", (int id, HttpContext c, Database data) => Change(id, c, data, "Delete user", async (db, tx, _) =>
+        {
+            if (id == c.User().Id) return "You cannot delete your own account.";
+            await db.ExecuteAsync("delete from admin_user where id = @id", new { id }, tx);
+            return null;
+        })).Needs(Permissions.SecurityManage);
+    }
+
+    /// <summary>Applies a change to a user, unless it exceeds the caller's own access or leaves no Full Administrator.</summary>
+    static async Task<IResult> Change(int id, HttpContext c, Database data, string action, Func<NpgsqlConnection, NpgsqlTransaction, string, Task<string?>> change)
+    {
+        await using var db = await data.Open();
+        await using var tx = await db.BeginTransactionAsync();
+        // Serialises these changes, so two administrators cannot remove each other at the same moment.
+        await db.ExecuteAsync("lock table admin_user_role in share row exclusive mode", transaction: tx);
+        var name = await db.ExecuteScalarAsync<string?>("select user_name from admin_user where id = @id for update", new { id }, tx);
+        if (name is null) return Auth.Problem(404, "The user no longer exists.");
+        var held = (await db.QueryAsync<string>("select distinct unnest(r.permissions) from security_role r join admin_user_role ur on ur.role_id = r.id where ur.user_id = @id", new { id }, tx)).ToList();
+        if (!Permissions.Covers(c.User().Permissions, held)) return Auth.Problem(403, "This user has permissions that you do not have.");
+        if (await change(db, tx, name) is { } bad) return Auth.Problem(400, bad);
+        if (!await db.ExecuteScalarAsync<bool>("select exists (select 1 from admin_user u join admin_user_role ur on ur.user_id = u.id join security_role r on r.id = ur.role_id where u.enabled and '*' = any(r.permissions))", transaction: tx))
+            return Auth.Problem(400, "At least one enabled Full Administrator must remain.");
+        await c.Audit(db, action, "User", name, tx: tx);
+        await tx.CommitAsync();
+        return Results.NoContent();
+    }
+
+    static async Task<string?> RoleProblem(NpgsqlConnection db, NpgsqlTransaction tx, int[]? ids, CurrentUser me)
+    {
+        if (ids is not { Length: > 0 }) return "Select at least one security role.";
+        var roles = (await db.QueryAsync<(int Id, string[] Permissions)>("select id, permissions from security_role where id = any(@ids)", new { ids }, tx)).ToList();
+        return roles.Count != ids.Distinct().Count() ? "A selected role no longer exists."
+            : roles.Any(r => !Permissions.Covers(me.Permissions, r.Permissions)) ? "You cannot assign a role with permissions that you do not have." : null;
+    }
+
+    static async Task SetRoles(NpgsqlConnection db, NpgsqlTransaction tx, int id, int[] roles)
+    {
+        await db.ExecuteAsync("delete from admin_user_role where user_id = @id", new { id }, tx);
+        await db.ExecuteAsync("insert into admin_user_role select @id, unnest(@roles)", new { id, roles = roles.Distinct().ToArray() }, tx);
+    }
+
+    static async Task<IResult> Unique(string message, Func<Task<IResult>> work)
+    {
+        try { return await work(); }
+        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation) { return Auth.Problem(409, message); }
+    }
+}

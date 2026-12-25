@@ -1,0 +1,236 @@
+# SCCM-style endpoint management platform: build plan
+
+Working name: **OpenSite** (placeholder; rename any time before Phase 1).
+Status, 2026-12-24: Phase 0 mostly passed; a full Windows install is still to be tested (`spikes/phase0/README.md`). Phase 1 built and tested on Ubuntu; see "Phase 1 status" below.
+
+## 1. What we are building
+
+| You asked for | What you get |
+|---|---|
+| Install on a server, Windows or Linux | One site server codebase. Windows: `setup.exe` wizard. Linux: `.deb`/`.rpm` plus the same wizard in a browser. Both run a prerequisite check first. |
+| Similar GUI console | Console with the SCCM layout: workspaces bottom-left, folder tree, list view, detail tabs, ribbon, right-click menus, multi-page wizards. |
+| Make DP servers and connect them | "Create Site System Server" wizard that installs a distribution point on a Windows or Linux machine, plus DP groups, content distribution status, bandwidth limits and PXE. |
+| Images and task sequences | OS images, boot images, driver packages, capture, and a task sequence editor with groups, conditions, variables and a progress window on the target PC. |
+
+**Meaning of "clone":** same concepts and workflow, original code. It will not use
+Microsoft's code, icons or name, and it will not talk to real ConfigMgr clients or sites.
+
+### Not the full product
+
+SCCM is decades of work. v1 is the part you described, done properly:
+
+- **v1:** site server, console, clients, collections, applications/packages, DPs, PXE, imaging, task sequences, basic inventory and reporting.
+- **After v1:** software updates, compliance baselines, remote control, richer reports.
+- **Not planned:** site hierarchies (CAS/secondary sites), Intune co-management, cloud management gateway, mobile devices, Linux or macOS clients and images. (Linux stays supported for the site server and DPs.)
+
+## 2. Architecture
+
+```
+   Console (Windows app or browser)
+              | HTTPS + live updates
+   +----------v-------------------------------+
+   | SITE SERVER (Windows service / systemd)  |
+   |  API + RBAC     Policy engine            |      PostgreSQL
+   |  Collections    Content library          |<---> (local or remote)
+   |  Task sequences Status + inventory       |
+   |  Management point (client-facing API)    |
+   +------+--------------------------+--------+
+          | signed content, jobs     | policy, status
+   +------v------------+      +------v-----------------+
+   | DP (Win or Linux) |----->| Managed PC             |
+   | HTTPS content     |      |  Full OS: agent service|
+   | PXE/TFTP + cache  |      |  WinPE: TS engine      |
+   +-------------------+      +------------------------+
+```
+
+A small lab can run site server, database and first DP on one machine.
+
+### Technology choices
+
+| Part | Choice | Why |
+|---|---|---|
+| Server, DP, agent | C# / .NET 10 LTS | Runs as a Windows service or systemd unit from one codebase, with good access to Windows APIs for the agent |
+| Database | PostgreSQL | Same on Windows and Linux, no licence or size cap |
+| Console | React + TypeScript | One UI, two ways to open it: any browser, or a Windows desktop app (WebView2 host) with its own window, Start menu entry, native menus and file dialogs |
+| WinPE task sequence engine | Same C# engine, published as one self-contained exe (14.8 MB) | Proven in Phase 0: runs in plain WinPE with no added components. Native (AOT) compilation is an optional later optimisation |
+| Image format | WIM: `wimlib` on the server, DISM on the target | `wimlib` works on Linux; DISM is already in WinPE |
+| Network boot | iPXE + wimboot, with own TFTP and proxyDHCP services | Works from either OS, no WDS dependency |
+
+## 3. How the hard parts work
+
+### Installation
+1. Prerequisite check: OS, disk, ports, DNS name, time, PostgreSQL. Each result is pass, warning or fail with a fix.
+2. Wizard: 3-character site code, site name, database, content path, certificate (generate or supply), first admin account, optional local DP.
+3. Creates the schema and site signing key, then starts services.
+4. The same options work from an answer file, for unattended installs. Setup also does upgrade, repair, backup/restore and uninstall.
+
+### Distribution points
+- **Add from console:** the wizard connects by WinRM (Windows) or SSH (Linux), installs the DP role and enrols it. Push credentials are encrypted and can be discarded afterwards.
+- **Add by hand:** run a one-line install with a one-time enrolment token. This covers machines where remote push is blocked.
+- **Content:** stored once by SHA-256 and split into chunks, so transfers resume and updates send only changed chunks. DPs verify every hash.
+- **Management:** DP groups, per-DP schedule and bandwidth limit, distribute/update/remove/validate, and per-DP status.
+- **Selection:** boundary groups (subnet, IP range, AD site) decide which DPs a client uses, with fallback.
+
+### PXE boot
+1. PC network-boots. The DP answers as proxyDHCP, so the existing DHCP server needs no change on the same subnet. Other subnets need an IP helper.
+2. The DP asks the site server whether this MAC/SMBIOS ID is known and has a deployment. Unknown computers are supported but off by default.
+3. Signed iPXE loads, then wimboot loads the boot image over HTTP. WinPE starts our engine.
+4. PXE password, then the task sequence picker, or straight in if the deployment is required.
+
+USB/ISO boot media uses the same boot image, for networks where PXE is not possible.
+
+### Boot images on a Linux server
+Adding WinPE optional components needs DISM, which needs Windows. To avoid requiring that:
+- The admin supplies a base WIM, from a Windows ISO's `boot.wim` or a Windows ADK install.
+- `wimlib` injects our engine, site certificate and settings, on either server OS.
+- Network/storage drivers are loaded at WinPE startup with `drvload` rather than being built in.
+- An optional **Windows builder** role handles PowerShell/WMI components and built-in drivers.
+
+### OS images
+- **Import** a Windows ISO or WIM; the console shows each edition, build, language and size.
+- **Capture** a reference PC: sysprep, boot to WinPE, capture, upload.
+- **Versions** are kept so a deployment can roll back to an earlier image.
+- **Drivers** are imported from INF, tagged by manufacturer/model, and grouped into driver packages.
+- Offline update servicing uses the Windows builder role.
+
+### Task sequences
+Stored as a versioned step tree. A running deployment stays on the version it started with.
+
+Steps in v1:
+
+| Area | Steps |
+|---|---|
+| General | Run Command Line, Run PowerShell*, Set Variable, Restart, Join Domain/Workgroup |
+| Disk | Format and Partition (UEFI/BIOS), Enable BitLocker, Disable BitLocker |
+| Images | Apply OS Image, Apply Windows Settings, Apply Network Settings, Capture OS Image, Prepare for Capture |
+| Drivers | Auto Apply Drivers, Apply Driver Package |
+| Software | Install Application, Install Package, Download Content |
+| Setup | Setup Windows and Agent |
+
+*In WinPE, PowerShell needs a boot image made by the Windows builder. It always works in the full OS.
+
+- **Editor:** tree on the left, Properties and Options tabs on the right, drag to reorder, copy/paste, disable, continue on error, validation before save.
+- **Conditions:** variables, WMI query, file/registry, OS version, with all/any/none groups.
+- **Variables:** SCCM-style precedence (step, device, collection, built-in), with hidden values masked in logs.
+- **Surviving reboots:** progress is written to disk before each step. The engine resumes in WinPE or, via a service installed by the unattend file, in the new Windows.
+- **On the target:** progress window, F8 debug prompt (off by default), and logs uploaded on failure.
+
+### Clients, collections and software
+- **Agent** for Windows 10/11 and Windows Server.
+- Install by console push, script, GPO or task sequence. Agents poll for policy; a live channel handles "run now" actions.
+- **Collections:** direct, query, include and exclude rules, with limiting collections, maintenance windows and variables.
+- **Applications:** deployment types, detection methods, requirements, dependencies, supersedence. **Packages:** simple command-line programs.
+- **Deployments:** Available or Required, with schedule and deadline. End users get a small Software Center.
+
+### Console workspaces
+- **Assets and Compliance:** devices, users, collections, inventory
+- **Software Library:** applications, packages, OS images, boot images, drivers, task sequences
+- **Monitoring:** deployments, content status, alerts, status messages, reports
+- **Administration:** site, servers and roles, DP groups, boundaries, security, accounts
+
+## 4. Security
+
+This system can wipe and run code as SYSTEM on every PC it manages, so these ship with the feature they protect rather than later:
+
+- TLS everywhere after the initial network boot; each agent and DP gets its own certificate after enrolment.
+- Policies and task sequences are signed by the site; clients refuse unsigned or altered ones.
+- Role-based access with collection scoping, plus an audit log. AD/LDAP sign-in; MFA through an OIDC provider.
+- Secrets encrypted at rest. Domain-join passwords are issued only to an authorised running deployment, never written into images or PXE files.
+- **Wipe safeguards:** required OS deployments show the exact device count and need typed confirmation, can be capped by size, and are blocked on protected collections (domain controllers, servers).
+- PXE itself is unauthenticated by nature. Mitigations: PXE password, unknown computers off, dedicated imaging VLAN recommended.
+
+## 5. Build phases
+
+Each phase ends with something you can run. Time is **my writing time only**, a rough
+figure from expected output size including tests and normal rework. It excludes builds,
+VM installs, imaging runs, and your testing and decisions. Those will be most of the
+elapsed time; Phase 0 will measure a real imaging run so we can put a number on it.
+
+| # | Phase | Done when | My writing time |
+|---|---|---|---|
+| 0 | **Risk spikes**: throwaway tests | On a VM: PXE to WinPE from a *Linux* host, our native exe runs there, applies a WIM, Windows boots, engine resumes. Repeated with Secure Boot on | ~5 min |
+| 1 | **Foundation**: solution, database, auth/RBAC, setup, console shell | The same build installs from the wizard on Windows Server and Ubuntu, and you can sign in from both a browser and the Windows desktop app | ~15 min |
+| 2 | **Agent and collections** | A PC enrols, shows inventory, and lands in a query-based collection | ~12 min |
+| 3 | **Content and DPs** | One Windows and one Linux DP added from the console; content arrives, resumes after an interruption, and validates | ~12 min |
+| 4 | **Applications and deployments** | A required app installs by its deadline from the right DP, and status shows in Monitoring | ~12 min |
+| 5 | **PXE, images, task sequence engine** | A blank VM goes from PXE to domain-joined Windows with agent and an app, unattended | ~18 min |
+| 6 | **Task sequence editor, drivers, capture, media** | You build that sequence in the GUI, capture an image, and deploy it from PXE and USB | ~15 min |
+| 7 | **Hardening and release** | Upgrade, backup/restore, security review, simulated 1,000-client load test, admin guide | ~12 min |
+| 8 | **After v1**: updates, compliance, remote control, reports | Planned separately | not estimated |
+
+Total for v1 is roughly 1 hour 40 minutes of writing, spread over many sessions.
+
+**Order matters:** Phase 0 comes first because PXE, WinPE and resume-after-reboot are where this
+could fail. What remains of Phase 0 is a full
+Windows install with unattend and resume, once the ISO is available. It does not block Phases 1 to 4.
+
+### Phase 1 status (2026-12-24)
+
+Built: server, setup wizard and answer file, local accounts, roles, audit log, web console, Windows desktop console,
+.deb/.rpm/Windows setup packages. Default port is 8643.
+
+Still open from Phase 1:
+- Windows service install (needs an administrator prompt) and Windows Server: not tested yet.
+- .rpm and x64 Linux packages: built, not tested.
+- Desktop console: a single exe for now, with no installer or Start menu entry.
+- AD/LDAP and OIDC sign-in: moved to Phase 2, alongside Active Directory discovery.
+- Site signing key: moved to Phase 2, where signed policies first need it.
+
+### Software updates later
+WSUS only runs on Windows. The likely design is agents scanning with the Windows Update
+API while the site controls approvals, rings, deadlines and maintenance windows, with an optional
+WSUS role on a Windows server.
+
+## 6. Test lab
+
+**This PC has a Snapdragon X Elite (Arm64) processor.** It can only run Arm VMs at full speed;
+x64 VMs have to be emulated, which is much slower. VirtualBox on Arm Windows is
+experimental and cannot run x64 guests, so it is not used.
+
+| Need | Situation | Action |
+|---|---|---|
+| x64 test PC | Emulated with QEMU in a separate WSL distro, `opensite-lab` | Works: about 7 minutes for a PXE, apply small image, reboot and resume run |
+| Realistic x64 imaging | Emulation is a poor fit for repeated full Windows installs | **A spare x64 PC or mini PC is strongly recommended by Phase 5** |
+| .NET SDK | 10.0.405 installed | Done |
+| WinPE source | ADK WinPE add-on 10.1.28000 downloaded and unpacked, not installed | Done for Phase 0 |
+| Windows media | Not present | You supply Windows 11 Enterprise and Windows Server evaluation ISOs (x64) |
+| Native (AOT) builds | Need Microsoft C++ build tools, not installed | Only if the self-contained build is not good enough |
+
+All test networks are isolated inside the lab distro, so test PXE never answers your home devices.
+To remove the lab completely: `wsl --unregister opensite-lab`.
+
+Automated tests: unit tests for rules and policy, integration tests against real PostgreSQL on
+Windows and Linux, browser tests for the console, and a scripted "blank VM to finished desktop" run.
+
+## 7. Main risks
+
+| Risk | Handling |
+|---|---|
+| **WinPE licensing.** A Microsoft Q&A answer (not an official statement) says WinPE cannot be redistributed inside a third-party product | Never ship WinPE. The admin supplies their own Microsoft media. Read the EULA before distributing |
+| **Secure Boot.** iPXE has a Microsoft-signed shim and wimboot is signed, but reports say some shim builds chain only to the 2011 certificate, so PCs trusting only the 2023 one would not boot | Secure Boot passed in Phase 0 on a VM trusting both. Ship the 2011+2023-signed shim (ipxe/shim 16.1) and offer the 2023-signed Windows boot manager; still test on a 2023-only PC. Fallbacks: Microsoft's own signed boot manager over TFTP, or USB media |
+| **Reboots and hardware variety** | Saved state before each step, resume tests at each reboot, driver packages by model, testing on real PCs before v1 |
+| **Accidental mass wipe** | Safeguards in section 4, built in Phase 5 and not deferred |
+| **Unsigned Windows binaries.** They run, but downloads can trigger SmartScreen, UAC shows "Unknown publisher", and Smart App Control or strict company policy can block them | Fine for the lab. Publish SHA-256 checksums and build from public CI. Look at signing (paid, or a free open-source programme) once there are outside users |
+| **Scope growth** | New features go to Phase 8 unless they block a phase's "done when" |
+
+Sources: [Microsoft Q&A on WinPE distribution](https://learn.microsoft.com/en-us/answers/questions/5933103/commercial-distribution-of-windows-pe-with-proprie),
+[iPXE Secure Boot](https://ipxe.org/secboot),
+[iPXE shim reviews](https://github.com/ipxe/shim-review),
+[kvm-it PR on iPXE shim CAs](https://github.com/spilloid/kvm-it/pull/15).
+
+## 8. Decisions
+
+Settled 2026-12-24:
+
+1. **Console:** browser UI plus a Windows desktop app in v1, both showing the same interface.
+2. **Use:** the owner's own lab, published publicly for anyone to use.
+3. **Managed and deployed OS:** Windows only.
+
+### What publishing publicly adds
+- Original name, icons and artwork; describe it as "SCCM-style", with no Microsoft branding.
+- Never commit or release WinPE, Windows images, ADK files, product keys or lab secrets.
+- Third-party components (iPXE, wimboot, wimlib) keep their own licences; include notices and check terms before bundling.
+- Secure defaults: no default passwords, unknown-computer imaging off, a security contact in the README.
+
+Still open, needed before the first public release: **project licence** (suggested: Apache-2.0,
+permissive with a patent grant) and **final name**.

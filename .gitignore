@@ -1,0 +1,23 @@
+bin/
+obj/
+node_modules/
+dist/
+artifacts/
+*.user
+.vs/
+# Microsoft media and images must never be committed
+*.wim
+*.iso
+*.sdi
+*.pfx
+*.key
+server.json
+src/OpenSite.Server/wwwroot/
+*.pem
+*.p12
+*.vhd
+*.vhdx
+*.efi
+setup-token.txt
+.env*
+.claude/settings.local.json

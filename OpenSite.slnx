@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/OpenSite.Desktop/OpenSite.Desktop.csproj" />
+    <Project Path="src/OpenSite.Server/OpenSite.Server.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/OpenSite.Server.Tests/OpenSite.Server.Tests.csproj" />
+  </Folder>
+</Solution>

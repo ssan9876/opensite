@@ -1,0 +1,65 @@
+using System.Reflection;
+using Dapper;
+using Npgsql;
+
+namespace OpenSite.Server;
+
+/// <summary>Holds the connection pool once the site is configured, and applies schema upgrades.</summary>
+public sealed class Database(DataDirectory data) : IAsyncDisposable
+{
+    const long MigrationLock = 0x4F53495445;
+    readonly object _gate = new();
+    NpgsqlDataSource? _source;
+    public SiteConfig? Config { get; private set; }
+
+    /// <summary>True once setup has finished, including setup run by a separate command-line process.</summary>
+    public bool IsConfigured
+    {
+        get
+        {
+            if (_source is not null) return true;
+            lock (_gate)
+            {
+                if (_source is not null) return true;
+                if (data.LoadConfig() is not { } c) return false;
+                Config = c;
+                _source = NpgsqlDataSource.Create(c.Database.ConnectionString());
+                return true;
+            }
+        }
+    }
+
+    public async Task<NpgsqlConnection> Open(CancellationToken ct = default) =>
+        IsConfigured ? await _source!.OpenConnectionAsync(ct) : throw new InvalidOperationException("The site is not configured.");
+
+    public static async Task Migrate(NpgsqlConnection db)
+    {
+        await db.ExecuteAsync("select pg_advisory_lock(@MigrationLock)", new { MigrationLock });
+        try
+        {
+            await db.ExecuteAsync("create table if not exists schema_version (version int primary key, name text not null, applied_at timestamptz not null default now())");
+            var current = await db.ExecuteScalarAsync<int>("select coalesce(max(version), 0) from schema_version");
+            var asm = Assembly.GetExecutingAssembly();
+            var scripts = asm.GetManifestResourceNames().Where(n => n.Contains(".Sql.") && n.EndsWith(".sql"))
+                .Select(n => (Resource: n, File: n[(n.IndexOf(".Sql.") + 5)..])).Select(s => (s.Resource, s.File, Version: int.Parse(s.File[..3])))
+                .OrderBy(s => s.Version).ToList();
+            if (current > scripts[^1].Version)
+                throw new InvalidOperationException($"The database is version {current}, newer than this server supports ({scripts[^1].Version}). Upgrade the server.");
+            foreach (var s in scripts.Where(s => s.Version > current))
+            {
+                using var reader = new StreamReader(asm.GetManifestResourceStream(s.Resource)!);
+                await using var tx = await db.BeginTransactionAsync();
+                await db.ExecuteAsync(await reader.ReadToEndAsync(), transaction: tx);
+                await db.ExecuteAsync("insert into schema_version (version, name) values (@Version, @File)", new { s.Version, s.File }, tx);
+                await tx.CommitAsync();
+            }
+        }
+        finally { await db.ExecuteAsync("select pg_advisory_unlock(@MigrationLock)", new { MigrationLock }); }
+    }
+
+    public static Task Status(NpgsqlConnection db, string severity, string component, string message) =>
+        db.ExecuteAsync("insert into status_message (severity, component, host_name, message) values (@severity, @component, @host, @message)",
+            new { severity, component, host = Environment.MachineName, message });
+
+    public async ValueTask DisposeAsync() { if (_source is not null) await _source.DisposeAsync(); }
+}

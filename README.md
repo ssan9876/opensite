@@ -1,0 +1,12 @@
+# OpenSite (working name)
+
+SCCM-style management for Windows PCs: site server on Windows or Linux, a familiar console, distribution points,
+imaging and task sequences. Early development; see [PLAN.md](PLAN.md). Not affiliated with Microsoft.
+
+**Working now (Phase 1):** installers, setup wizard, web and Windows desktop console, sign-in, security roles, audit log.
+It does not manage any devices yet.
+
+- [Install guide](docs/INSTALL.md)
+- Build: .NET 10 SDK and Node 24, then `bash packaging/build.sh`. Linux packages: `packaging/linux/package.sh`.
+- Test: `dotnet test` (needs PostgreSQL; set `OPENSITE_TEST_DB=host;port;user;password`, login with CREATEDB),
+  then `cd tests/e2e && npm ci && ./run-local.sh <work folder>` for the browser test (`DB` uses the same format).
