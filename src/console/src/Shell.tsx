@@ -75,7 +75,7 @@ export function Shell({ me, site, signOut, reloadSite }: { me: Me; site: any; si
   const password = () => setDialog(<ChangePassword onClose={close} onChanged={() => {}} />)
   const after = () => { load(); if (at === 'sites') reloadSite() }
   const reason = (a: Action): string | false => a.onRow && !sel ? 'Select an item first' : !can(me, a.needs) ? 'You do not have permission' : (a.blocked?.(sel, me) || false)
-  const run = (a: Action) => { if (!reason(a)) setDialog(a.dialog(sel, close, after)) }
+  const run = (a: Action) => { if (!reason(a)) setDialog(a.dialog(sel, close, after, me)) }
   const actions = node.actions ?? [], groups = [...new Set(actions.map(a => a.group))]
   const main = actions.find(a => a.primary)
   const rowMenu = (): MenuItem[] => [...actions.filter(a => a.onRow).map(a => ({ label: a.label, icon: a.icon, disabled: reason(a), run: () => run(a) })), { label: 'Refresh', icon: 'refresh', run: load }]

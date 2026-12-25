@@ -4,6 +4,7 @@ import { chromium } from 'playwright-core'
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { devices } from './devices.mjs'
+import { distribution } from './distribution.mjs'
 
 const { URL: url = 'https://localhost:8643', SETUP_TOKEN, DB = 'localhost;5441;opensite_test;lab-only-password', SHOTS = 'shots', CHANNEL = 'msedge', SITE_HOST = 'localhost', CONTENT } = process.env
 mkdirSync(SHOTS, { recursive: true })
@@ -58,6 +59,7 @@ await tree.getByRole('button', { name: 'Monitoring' }).click(); await tree.getBy
 if (!(await tree.getByRole('button', { name: 'Audit Log' }).isVisible())) await tree.getByRole('button', { name: 'System Status' }).click()
 await tree.getByRole('button', { name: 'Audit Log' }).click(); await page.getByRole('row', { name: /Create role/ }).first().click(); await shot('audit')
 await devices({ page, tree, ribbon, dialog, fill, click, shot, work: process.env.WORK ?? SHOTS })
+await distribution({ page, tree, ribbon, dialog, fill, click, shot, work: process.env.WORK ?? SHOTS })
 
 await page.getByRole('button', { name: /admin ▾/ }).click(); await page.getByRole('menuitem', { name: 'Sign out' }).click()
 await fill('User name', 'viewer'); await fill('Password', 'temporary pass 12'); await click('Sign in')

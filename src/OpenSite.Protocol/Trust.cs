@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 
 namespace OpenSite.Protocol;
 
@@ -8,7 +9,9 @@ namespace OpenSite.Protocol;
 public static class Trust
 {
     public const string ServerAuth = "1.3.6.1.5.5.7.3.1", ClientAuth = "1.3.6.1.5.5.7.3.2", PolicySigning = "1.3.6.1.5.5.7.3.3";
-    static ReadOnlySpan<byte> PolicyContext => "opensite-policy-v1\n"u8;
+    const string PolicyContext = "opensite-policy-v1\n", DpPolicyContext = "opensite-dp-policy-v1\n", TicketContext = "opensite-ticket-v1\n";
+    /// <summary>Distribution points are known by ID, not by host name, so their certificates can never pass for the site server's.</summary>
+    public static string DpHost(Guid id) => $"{id:N}.dp.opensite";
 
     public static bool IssuedBy(X509Certificate2 cert, X509Certificate2 ca, string purpose)
     {
@@ -26,23 +29,40 @@ public static class Trust
     public static string Fingerprint(X509Certificate2 c) => c.GetCertHashString(HashAlgorithmName.SHA256);
     public static byte[] KeyHash(PublicKey key) => SHA256.HashData(key.ExportSubjectPublicKeyInfo());
 
-    static byte[] Signed(byte[] payload) => [.. PolicyContext, .. payload];
+    // The context keeps a signature made for one purpose from being accepted for another
+    static byte[] Signed(string context, byte[] payload) => [.. System.Text.Encoding.ASCII.GetBytes(context), .. payload];
 
-    public static SignedPolicy Sign(Policy policy, X509Certificate2 signer)
+    static SignedPolicy SignAs<T>(T value, JsonTypeInfo<T> type, string context, X509Certificate2 signer)
     {
-        var payload = JsonSerializer.SerializeToUtf8Bytes(policy, ProtocolJson.Default.Policy);
+        var payload = JsonSerializer.SerializeToUtf8Bytes(value, type);
         using var key = signer.GetECDsaPrivateKey()!;
-        return new(payload, key.SignData(Signed(payload), HashAlgorithmName.SHA256), signer.RawData);
+        return new(payload, key.SignData(Signed(context, payload), HashAlgorithmName.SHA256), signer.RawData);
     }
 
-    public static Policy Open(SignedPolicy signed, X509Certificate2 ca, Guid device, string nonce)
+    static T OpenAs<T>(SignedPolicy signed, JsonTypeInfo<T> type, string context, X509Certificate2 ca) where T : class
     {
+        if (signed.Payload is null || signed.Signature is null || signed.Certificate is null) throw new CryptographicException("The signed message is not complete.");
         using var signer = X509CertificateLoader.LoadCertificate(signed.Certificate);
         if (!IssuedBy(signer, ca, PolicySigning)) throw new CryptographicException("The policy was not signed by this site.");
         using var key = signer.GetECDsaPublicKey() ?? throw new CryptographicException("The policy signer uses an unexpected key type.");
-        if (!key.VerifyData(Signed(signed.Payload), signed.Signature, HashAlgorithmName.SHA256)) throw new CryptographicException("The policy signature is not valid.");
-        var policy = JsonSerializer.Deserialize(signed.Payload, ProtocolJson.Default.Policy) ?? throw new CryptographicException("The policy is empty.");
-        if (policy.DeviceId != device || policy.Nonce != nonce) throw new CryptographicException("The policy was made for another device or an earlier request.");
-        return policy;
+        if (!key.VerifyData(Signed(context, signed.Payload), signed.Signature, HashAlgorithmName.SHA256)) throw new CryptographicException("The policy signature is not valid.");
+        return JsonSerializer.Deserialize(signed.Payload, type) ?? throw new CryptographicException("The policy is empty.");
     }
+
+    public static SignedPolicy Sign(Policy policy, X509Certificate2 signer) => SignAs(policy, ProtocolJson.Default.Policy, PolicyContext, signer);
+    public static Policy Open(SignedPolicy signed, X509Certificate2 ca, Guid device, string nonce)
+    {
+        var policy = OpenAs(signed, ProtocolJson.Default.Policy, PolicyContext, ca);
+        return policy.DeviceId == device && policy.Nonce == nonce ? policy : throw new CryptographicException("The policy was made for another device or an earlier request.");
+    }
+
+    public static SignedPolicy SignDp(DpPolicy policy, X509Certificate2 signer) => SignAs(policy, ProtocolJson.Default.DpPolicy, DpPolicyContext, signer);
+    public static DpPolicy OpenDp(SignedPolicy signed, X509Certificate2 ca, Guid dp, string nonce)
+    {
+        var policy = OpenAs(signed, ProtocolJson.Default.DpPolicy, DpPolicyContext, ca);
+        return policy.DpId == dp && policy.Nonce == nonce ? policy : throw new CryptographicException("The policy was made for another distribution point or an earlier request.");
+    }
+
+    public static SignedPolicy SignTicket(ContentTicket ticket, X509Certificate2 signer) => SignAs(ticket, ProtocolJson.Default.ContentTicket, TicketContext, signer);
+    public static ContentTicket OpenTicket(SignedPolicy signed, X509Certificate2 ca) => OpenAs(signed, ProtocolJson.Default.ContentTicket, TicketContext, ca);
 }

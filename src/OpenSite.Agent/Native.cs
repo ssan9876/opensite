@@ -11,6 +11,7 @@ static partial class Native
     [LibraryImport("wtsapi32.dll", EntryPoint = "WTSQuerySessionInformationW")] [return: MarshalAs(UnmanagedType.Bool)] public static partial bool WTSQuerySessionInformation(nint server, uint session, int kind, out nint buffer, out uint bytes);
     [LibraryImport("wtsapi32.dll")] public static partial void WTSFreeMemory(nint p);
     [LibraryImport("netapi32.dll", StringMarshalling = StringMarshalling.Utf16)] public static partial int NetGetJoinInformation(string? server, out nint name, out int status);
+    [LibraryImport("netapi32.dll", EntryPoint = "DsGetSiteNameW", StringMarshalling = StringMarshalling.Utf16)] public static partial int DsGetSiteName(string? computer, out nint name);
     [LibraryImport("netapi32.dll")] public static partial int NetApiBufferFree(nint p);
     [StructLayout(LayoutKind.Sequential)] public struct TpmInfo { public uint Struct, Version, Interface, Revision; }
     [LibraryImport("tbs.dll")] public static partial uint Tbsi_GetDeviceInfo(uint size, out TpmInfo info);

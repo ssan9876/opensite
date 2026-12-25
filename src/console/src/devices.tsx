@@ -6,9 +6,9 @@ type Done = { onClose: () => void; onDone: () => void }
 const problem = (e: string) => e && <p className="banner error" role="alert">{e}</p>
 
 /** Loads data for a tab or dialog and shows progress or the error in its place. */
-export function Loaded<T>({ path, children }: { path: string; children: (data: T) => ReactNode }) {
+export function Loaded<T>({ path, poll, children }: { path: string; poll?: number; children: (data: T) => ReactNode }) {
   const [data, setData] = useState<T | null>(null), [error, setError] = useState('')
-  useEffect(() => { let live = true; setData(null); setError(''); api('GET', path).then(d => live && setData(d), e => live && setError(e.message)); return () => { live = false } }, [path])
+  useEffect(() => { let live = true; setData(null); setError(''); api('GET', path).then(d => live && setData(d), e => live && setError(e.message)); const t = poll && setInterval(() => { if (!document.hidden) api('GET', path).then(d => { if (live) { setData(d); setError('') } }, () => {}) }, poll * 1000); return () => { live = false; clearInterval(t || undefined) } }, [path])
   return error ? problem(error) : data === null ? <p className="empty" role="status">Loading…</p> : children(data)
 }
 

@@ -190,6 +190,23 @@ Still open from Phase 2:
 - Moved to Phase 7: OIDC sign-in, and automatic agent upgrades. Running the install command again upgrades an agent.
 - Not built: security roles for AD groups (only single users), selecting several devices at once in the console.
 
+### Phase 3 status (2026-12-25)
+
+Built: content library with versions, packages as a source of files, distribution points for Windows and Linux (x64, Arm64),
+installation over SSH or Windows Remote Management or with a command, distribution point groups, boundary groups, speed limits
+and transfer hours, resume, validation with repair, content status, and pushing the agent from the console.
+
+Tested: a Linux distribution point installed over SSH as a systemd service; a Windows one running as a normal program on Windows 11 Arm64;
+an update stopped halfway and resumed; damaged content found and replaced; upgrade from Phase 2 on Ubuntu.
+
+Still open from Phase 3:
+- Real Windows Remote Management and Windows Server: not tested. A stand-in (`tests/lab/fake-winrm.py`) with independent NTLM code was used.
+- Installing the distribution point as a Windows service: needs an administrator prompt, not tested yet.
+- Boundary groups by Active Directory site: only the rules are tested, not a domain-joined PC.
+- Moved to Phase 4: agents downloading content, and programs in packages.
+- Phase 7: run the Windows distribution point service with fewer rights than LocalSystem; upgrade distribution points automatically.
+- The site server package grew from about 55 to 92 MB, because it carries the distribution point programs for all four platforms.
+
 ### Software updates later
 WSUS only runs on Windows. The likely design is agents scanning with the Windows Update
 API while the site controls approvals, rings, deadlines and maintenance windows, with an optional

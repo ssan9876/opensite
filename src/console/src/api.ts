@@ -23,4 +23,4 @@ export async function api<T = any>(method: string, path: string, body?: unknown,
 
 export interface Me { id: number; userName: string; displayName: string; mustChangePassword: boolean; permissions: string[]; roles: string[] }
 export const can = (me: Me, p: string) => me.permissions.includes('*') || me.permissions.includes(p)
-export const when = (s?: string | null) => (s ? new Date(s).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'Never')
+export const when = (s?: string | null) => (s && !s.startsWith('0001') && !s.startsWith('-') ? new Date(s).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'Never')

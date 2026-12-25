@@ -71,9 +71,10 @@ public static class ServerApp
         b.Services.AddSystemd();
         b.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
         var pki = new Pki(data);
-        b.Services.AddSingleton(data).AddSingleton(pki).AddSingleton<Database>().AddSingleton<SetupEngine>().AddSingleton<Notifier>().AddSingleton(new Listener(port));
+        b.Services.AddSingleton(data).AddSingleton(pki).AddSingleton<Database>().AddSingleton<SetupEngine>().AddSingleton<Notifier>().AddSingleton<DpNotifier>().AddSingleton<RemoteInstaller>().AddSingleton(new Listener(port));
         b.Services.AddSingleton<CollectionEvaluator>().AddHostedService(s => s.GetRequiredService<CollectionEvaluator>());
         b.Services.AddSingleton<DirectorySync>().AddHostedService(s => s.GetRequiredService<DirectorySync>());
+        b.Services.AddSingleton<ContentLibrary>().AddHostedService(s => s.GetRequiredService<ContentLibrary>());
         b.Services.AddHostedService<Maintenance>();
         b.WebHost.UseKestrelHttpsConfiguration().ConfigureKestrel(k =>
         {
@@ -103,7 +104,8 @@ public static class ServerApp
         app.UseRouting();
         app.Use(async (c, next) =>
         {
-            if (c.Request.Path.StartsWithSegments("/mp")) { await ClientApi.Gate(c, next); return; }
+            if (c.Request.Path.StartsWithSegments("/mp") || c.Request.Path.StartsWithSegments("/content")) { await ClientApi.Gate(c, next); return; }
+            if (c.Request.Path.StartsWithSegments("/dp")) { await DpApi.Gate(c, next); return; }
             if (!c.Request.Path.StartsWithSegments("/api")) { await next(); return; }
             var ep = c.GetEndpoint();
             // Browsers cannot add this header from another site, which blocks forged requests
@@ -127,7 +129,10 @@ public static class ServerApp
         AdminApi.Map(api);
         DeviceApi.Map(api);
         DirectoryApi.Map(api);
+        ContentApi.Map(api);
+        DistributionApi.Map(api);
         ClientApi.Map(app);
+        DpApi.Map(app);
         app.Map("/api/{**rest}", () => Auth.Problem(404, "Not found.")).WithMetadata(new AnonymousApi());
 
         var files = new ManifestEmbeddedFileProvider(typeof(ServerApp).Assembly, "wwwroot");

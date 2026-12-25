@@ -60,8 +60,8 @@ public static class ClientApi
             if (r.Nonce is not { Length: >= 16 and <= 100 } || string.IsNullOrWhiteSpace(r.Name)) return Auth.Problem(400, "The check-in is not valid.");
             var me = c.Device();
             await using var db = await data.Open();
-            await db.ExecuteAsync("update device set name = @Name, domain = @Domain, user_name = @User, agent_version = @Version, addresses = @Addresses where id = @Id",
-                new { me.Id, Name = Inventory.Text(r.Name, 63), Domain = Inventory.Text(r.Domain, 255).ToLowerInvariant(), User = Inventory.Text(r.User, 255), Version = Inventory.Text(r.AgentVersion, 32), Addresses = (r.Addresses ?? []).Take(16).Select(a => Inventory.Text(a, 45)).ToArray() });
+            await db.ExecuteAsync("update device set name = @Name, domain = @Domain, user_name = @User, agent_version = @Version, addresses = @Addresses, ad_site = @AdSite where id = @Id",
+                new { me.Id, Name = Inventory.Text(r.Name, 63), Domain = Inventory.Text(r.Domain, 255).ToLowerInvariant(), User = Inventory.Text(r.User, 255), Version = Inventory.Text(r.AgentVersion, 32), Addresses = (r.Addresses ?? []).Take(16).Select(a => Inventory.Text(a, 45)).ToArray(), AdSite = Inventory.Text(r.AdSite, 100) });
             if (r.Completed is { Length: > 0 and <= 100 } done) await db.ExecuteAsync("update device_action set completed_at = now() where device_id = @Id and id = any(@done) and completed_at is null", new { me.Id, done });
             var settings = await db.QuerySingleAsync<(int CheckIn, int Inventory)>("select check_in_minutes, inventory_hours from client_settings");
             var actions = (await db.QueryAsync<(long Id, string Type)>("update device_action set delivered_at = now() where device_id = @Id and completed_at is null returning id, type", new { me.Id })).Select(a => new AgentAction(a.Id, a.Type)).ToArray();

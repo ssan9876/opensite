@@ -57,20 +57,20 @@ public sealed class Pki(DataDirectory data)
     X509Certificate2 IssueToFile(string file, string name, string purpose, X509Extension? extra = null)
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        using var signed = Issue(name, new PublicKey(key), purpose, extra);
+        using var signed = Issue(name, new PublicKey(key), [purpose], extra);
         using var full = signed.CopyWithPrivateKey(key);
         DataDirectory.WritePrivate(file, full.Export(X509ContentType.Pfx));
         return X509CertificateLoader.LoadPkcs12FromFile(file, null);
     }
 
-    X509Certificate2 Issue(string name, PublicKey key, string purpose, X509Extension? extra = null)
+    X509Certificate2 Issue(string name, PublicKey key, string[] purposes, X509Extension? extra = null)
     {
         using var ca = LoadCa();
         var req = new CertificateRequest(new X500DistinguishedName($"CN={Escape(name)}"), key, HashAlgorithmName.SHA256);
         if (extra is not null) req.CertificateExtensions.Add(extra);
         req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
         req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
-        req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([new Oid(purpose)], false));
+        req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([.. purposes.Select(p => new Oid(p))], false));
         req.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(ca, true, false));
         var serial = RandomNumberGenerator.GetBytes(16);
         serial[0] = (byte)(serial[0] & 0x7f | 0x01);
@@ -87,7 +87,15 @@ public sealed class Pki(DataDirectory data)
 
     public byte[] IssueDevice(PublicKey key, Guid device)
     {
-        lock (_gate) { using var c = Issue(device.ToString(), key, Trust.ClientAuth); return c.RawData; }
+        lock (_gate) { using var c = Issue(device.ToString(), key, [Trust.ClientAuth]); return c.RawData; }
+    }
+
+    /// <summary>A distribution point is both a client of the site and a server for devices.</summary>
+    public byte[] IssueDistributionPoint(PublicKey key, Guid dp)
+    {
+        var san = new SubjectAlternativeNameBuilder();
+        san.AddDnsName(Trust.DpHost(dp));
+        lock (_gate) { using var c = Issue(dp.ToString(), key, [Trust.ClientAuth, Trust.ServerAuth], san.Build()); return c.RawData; }
     }
 
     X509Certificate2 LoadCa()

@@ -157,6 +157,7 @@ public sealed partial class SetupEngine(DataDirectory data, Pki pki)
                     new { r.HostName, platform = Info.Platform, version = Info.Version }, tx);
                 foreach (var role in new[] { "Site server", "Management point" })
                     await db.ExecuteAsync("insert into site_system_role values (@sys, @role)", new { sys, role }, tx);
+                await ContentLocator.AddBuiltIn(db, r.HostName, DataDirectory.DefaultPort, tx);
                 await db.ExecuteAsync("insert into audit_log (user_name, action, object_type, object_name) values ('setup', 'Install site', 'Site', @SiteCode)", r, tx);
                 await tx.CommitAsync();
             }

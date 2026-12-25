@@ -173,6 +173,13 @@ static class InventoryCollector
         return status == 3 ? Registry.GetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters", "Domain", null) as string : null;
     }
 
+    /// <summary>The Active Directory site this computer is in. Boundary groups can refer to it.</summary>
+    public static string? AdSite()
+    {
+        if (Domain() is null || Native.DsGetSiteName(null, out var p) != 0) return null;
+        try { return System.Runtime.InteropServices.Marshal.PtrToStringUni(p); } finally { Native.NetApiBufferFree(p); }
+    }
+
     public static string? SignedInUser()
     {
         var session = Native.WTSGetActiveConsoleSessionId();

@@ -1,7 +1,6 @@
-using System.Security.AccessControl;
-using System.Security.Principal;
 using System.Text.Json;
 using Npgsql;
+using OpenSite.Protocol;
 
 namespace OpenSite.Server;
 
@@ -32,42 +31,11 @@ public sealed class DataDirectory
         Root = root ?? Environment.GetEnvironmentVariable("OPENSITE_DATA") ?? (OperatingSystem.IsWindows()
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "OpenSite")
             : "/var/lib/opensite");
-        var isNew = !Directory.Exists(Root);
-        Directory.CreateDirectory(Root);
-        if (isNew) Restrict(Root);
+        PrivateFiles.CreateFolder(Root);
         Directory.CreateDirectory(PkiDir);
     }
 
-    /// <summary>Only administrators, the service account and the creating user may read this folder.</summary>
-    static void Restrict(string dir)
-    {
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            return;
-        }
-        var acl = new DirectorySecurity();
-        acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-        foreach (var sid in new IdentityReference[]
-        {
-            new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
-            new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
-            WindowsIdentity.GetCurrent().User!
-        })
-            acl.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl,
-                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-        new DirectoryInfo(dir).SetAccessControl(acl);
-    }
-
-    public static void WritePrivate(string path, byte[] data)
-    {
-        var tmp = path + ".tmp";
-        File.Delete(tmp);
-        var o = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
-        if (!OperatingSystem.IsWindows()) o.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        using (var f = new FileStream(tmp, o)) { f.Write(data); f.Flush(true); }
-        File.Move(tmp, path, overwrite: true);
-    }
+    public static void WritePrivate(string path, byte[] data) => PrivateFiles.Write(path, data);
 
     public SiteConfig? LoadConfig() =>
         File.Exists(ConfigFile) ? JsonSerializer.Deserialize<SiteConfig>(File.ReadAllBytes(ConfigFile), Json) : null;

@@ -140,18 +140,13 @@ public static class DeviceApi
             if (string.IsNullOrWhiteSpace(r.Name) || r.Name.Length > 100) return Auth.Problem(400, "Enter a name of up to 100 characters.");
             if (r.ValidDays is < 1 or > 365) return Auth.Problem(400, "The command can be valid for 1 to 365 days.");
             if (r.MaxUses is < 1 or > 100000) return Auth.Problem(400, "Enter a limit from 1 to 100000 computers, or leave it empty.");
-            if (AgentPackages.Hash("x64") is not { } x64 || AgentPackages.Hash("arm64") is not { } arm64) return Auth.Problem(400, "This server build does not include the agent. Build it with packaging/build.sh.");
             var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(20)).ToLowerInvariant();
+            if (InstallCommands.Agent($"{data.Config!.HostName}:{listener.Port}", Trust.Fingerprint(pki.CaPublic), token) is not { } command) return Auth.Problem(400, "This server build does not include the agent. Build it with packaging/build.sh.");
             await using var db = await data.Open();
             var id = await db.ExecuteScalarAsync<int>("""
                 insert into enrollment_token (name, token_hash, created_by, expires_at, max_uses, allow_replace) values (@name, @hash, @user, now() + make_interval(days => @ValidDays), @MaxUses, @AllowReplace) returning id
                 """, new { name = r.Name.Trim(), hash = ClientApi.HashToken(token), user = c.User().UserName, r.ValidDays, r.MaxUses, r.AllowReplace });
             await c.Audit(db, "Create install command", "Install command", r.Name.Trim(), detail: $"{r.ValidDays} days, {(r.MaxUses is { } m ? $"{m} computers" : "no limit")}{(r.AllowReplace ? ", may replace devices" : "")}");
-            var site = $"{data.Config!.HostName}:{listener.Port}";
-            // The download is not trusted yet, so the command checks its hash; the agent then checks the site by fingerprint
-            var command = $$"""
-                $a=if($env:PROCESSOR_ARCHITECTURE -eq 'ARM64'){'arm64','{{arm64}}'}else{'x64','{{x64}}'}; $f="$env:TEMP\opensite-agent-setup.exe"; curl.exe -fsSk "https://{{site}}/agent/$($a[0])" -o $f; if((Get-FileHash $f).Hash -ne $a[1]){throw 'The agent download failed or was altered.'}; & $f install --server {{site}} --authority {{Trust.Fingerprint(pki.CaPublic)}} --token {{token}}
-                """.Trim();
             return Results.Ok(new { id, command, token });
         }).Needs(Permissions.DeviceManage);
 

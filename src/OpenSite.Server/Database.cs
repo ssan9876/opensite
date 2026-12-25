@@ -11,6 +11,7 @@ public sealed class Database(DataDirectory data) : IAsyncDisposable
     readonly object _gate = new();
     NpgsqlDataSource? _source;
     public SiteConfig? Config { get; private set; }
+    public string DataRoot => data.Root;
     readonly TaskCompletionSource _upgraded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     /// <summary>Completes once the schema matches this version. Background work waits for it.</summary>
     public Task Upgraded => _upgraded.Task;

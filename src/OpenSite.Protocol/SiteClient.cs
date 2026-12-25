@@ -15,13 +15,33 @@ public sealed class SiteException(HttpStatusCode status, string message) : Excep
 /// Client side of the management point. The fixed TLS server name tells the site server to ask for a client certificate
 /// and to present its site-issued certificate, so browsers on the same port are never asked for one.
 /// </summary>
-public sealed class SiteClient : IDisposable
+public sealed class SiteClient : IDisposable, IContentSource
 {
     public const string TlsName = "opensite-agent";
     readonly HttpClient _http;
 
     public SiteClient(string server, int port, X509Certificate2 ca, X509Certificate2? identity = null)
         : this(server, port, (cert, _) => cert.MatchesHostname(server) && Trust.IssuedBy(cert, ca, Trust.ServerAuth), identity) { }
+
+    /// <summary>Connects to a place that hands out content: a distribution point, or the site server itself.</summary>
+    public static SiteClient ForContent(ContentLocation at, X509Certificate2 ca, X509Certificate2 identity, SignedPolicy ticket)
+    {
+        var name = at.DpId is { } id ? Trust.DpHost(id) : at.Host;
+        var c = new SiteClient(at.Host, at.Port, (cert, _) => cert.MatchesHostname(name) && Trust.IssuedBy(cert, ca, Trust.ServerAuth), identity) { _content = "../content/" };
+        c._http.DefaultRequestHeaders.Add(TicketGate.Header, Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(ticket, ProtocolJson.Default.SignedPolicy)));
+        return c;
+    }
+
+    /// <summary>Connects and checks the certificate, without asking for anything.</summary>
+    public static async Task Probe(ContentLocation at, X509Certificate2 ca, CancellationToken ct)
+    {
+        using var s = new TcpClient();
+        await s.ConnectAsync(at.Host, at.Port, ct);
+        await using var tls = new SslStream(s.GetStream());
+        await tls.AuthenticateAsClientAsync(new() { TargetHost = TlsName, RemoteCertificateValidationCallback = (_, cert, _, _) => cert is X509Certificate2 c && c.MatchesHostname(at.DpId is { } id ? Trust.DpHost(id) : at.Host) && Trust.IssuedBy(c, ca, Trust.ServerAuth) }, ct);
+    }
+
+    string _content = "../dp/content/";
 
     SiteClient(string server, int port, Func<X509Certificate2, SslPolicyErrors, bool> trusted, X509Certificate2? identity)
     {
@@ -57,6 +77,18 @@ public sealed class SiteClient : IDisposable
     public Task<RenewResponse> Renew(RenewRequest r, CancellationToken ct = default) => Send("renew", r, ProtocolJson.Default.RenewRequest, ProtocolJson.Default.RenewResponse, ct);
     public Task<SignedPolicy> CheckIn(CheckIn r, CancellationToken ct = default) => Send("check-in", r, ProtocolJson.Default.CheckIn, ProtocolJson.Default.SignedPolicy, ct);
 
+    public Task<EnrollResponse> EnrollDp(DpEnrollRequest r, CancellationToken ct = default) => Send("../dp/enroll", r, ProtocolJson.Default.DpEnrollRequest, ProtocolJson.Default.EnrollResponse, ct);
+    public Task<RenewResponse> RenewDp(RenewRequest r, CancellationToken ct = default) => Send("../dp/renew", r, ProtocolJson.Default.RenewRequest, ProtocolJson.Default.RenewResponse, ct);
+    public Task<SignedPolicy> CheckInDp(DpCheckIn r, CancellationToken ct = default) => Send("../dp/check-in", r, ProtocolJson.Default.DpCheckIn, ProtocolJson.Default.SignedPolicy, ct);
+    public Task<Stream> OpenManifest(string manifest, CancellationToken ct) => Open(manifest, ct);
+    public Task<Stream> OpenChunk(string manifest, string chunk, CancellationToken ct) => Open(manifest + "/" + chunk, ct);
+
+    async Task<Stream> Open(string path, CancellationToken ct)
+    {
+        var a = await _http.GetAsync(_content + path, HttpCompletionOption.ResponseHeadersRead, ct);
+        try { await Check(a, ct); return await a.Content.ReadAsStreamAsync(ct); } catch { a.Dispose(); throw; }
+    }
+
     public async Task SendInventory(InventoryReport r, CancellationToken ct = default)
     {
         using var a = await _http.PostAsJsonAsync("inventory", r, ProtocolJson.Default.InventoryReport, ct);
@@ -64,9 +96,11 @@ public sealed class SiteClient : IDisposable
     }
 
     /// <summary>Waits up to a minute. True means the site has something for this device now.</summary>
-    public async Task<bool> Wait(CancellationToken ct = default)
+    public Task<bool> Wait(CancellationToken ct = default) => Wait("wait", ct);
+    public Task<bool> WaitDp(CancellationToken ct = default) => Wait("../dp/wait", ct);
+    async Task<bool> Wait(string path, CancellationToken ct)
     {
-        using var a = await _http.GetAsync("wait", ct);
+        using var a = await _http.GetAsync(path, ct);
         await Check(a, ct);
         return a.StatusCode == HttpStatusCode.OK;
     }

@@ -46,7 +46,7 @@ static class AgentLoop
         {
             var nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
             var done = completed.ToArray();
-            var signed = await site.CheckIn(new(nonce, AgentState.Version, Environment.MachineName, InventoryCollector.Domain(), InventoryCollector.SignedInUser(), InventoryCollector.Addresses(), done), stop);
+            var signed = await site.CheckIn(new(nonce, AgentState.Version, Environment.MachineName, InventoryCollector.Domain(), InventoryCollector.SignedInUser(), InventoryCollector.Addresses(), done, InventoryCollector.AdSite()), stop);
             var policy = Trust.Open(signed, state.Authority, state.File.DeviceId, nonce);
             completed.RemoveAll(done.Contains);
             var requested = policy.Actions.Any(a => a.Type == ActionTypes.Inventory);

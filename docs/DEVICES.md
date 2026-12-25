@@ -3,7 +3,8 @@
 ## Install the agent
 
 In the console choose **Assets and Compliance > Devices > Install Agent**. Run the command it gives you in PowerShell, as administrator,
-on Windows 10, 11 or Server. For many computers, put it in a Group Policy startup script. The computer must reach the site server on TCP 8643.
+on Windows 10, 11 or Server. For many computers, put it in a Group Policy startup script,
+or use **Install Remotely** (see [Content and distribution points](CONTENT.md#install-agents-remotely)). The computer must reach the site server on TCP 8643.
 
 - The command holds a secret and is shown once. Keep it private; delete it under **Agent Install Commands** when you are done.
 - Running it again upgrades the agent and keeps the device.
