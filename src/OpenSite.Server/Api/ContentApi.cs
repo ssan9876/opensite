@@ -21,8 +21,8 @@ public static class ContentApi
             await using var db = await data.Open();
             return await db.QueryAsync("""
                 select p.id, p.name, p.manufacturer, p.version, p.description, p.source, p.state as status, p.error, p.read_bytes as "readBytes", p.created_by as "createdBy", p.created_at as "createdAt",
-                    c.number, c.size, c.files, c.new_bytes as "newBytes", c.manifest, c.created_at as "contentAt", coalesce(t.targets, 0) as targets, coalesce(t.complete, 0) as complete, coalesce(t.failed, 0) as failed, (select count(*)::int from package_program g where g.package_id = p.id) as programs, p.app_type_id is not null as application
-                from package p left join content c on c.id = p.content_id left join (select package_id, count(*)::int as targets, (count(*) filter (where state in ('Complete', 'Validating')))::int as complete, (count(*) filter (where state = 'Failed'))::int as failed from package_status group by 1) t on t.package_id = p.id where @all or p.app_type_id is null order by p.name, p.version
+                    c.number, c.size, c.files, c.new_bytes as "newBytes", c.manifest, c.created_at as "contentAt", coalesce(t.targets, 0) as targets, coalesce(t.complete, 0) as complete, coalesce(t.failed, 0) as failed, (select count(*)::int from package_program g where g.package_id = p.id) as programs, p.app_type_id is not null as application, p.image_id is not null as image
+                from package p left join content c on c.id = p.content_id left join (select package_id, count(*)::int as targets, (count(*) filter (where state in ('Complete', 'Validating')))::int as complete, (count(*) filter (where state = 'Failed'))::int as failed from package_status group by 1) t on t.package_id = p.id where @all or (p.app_type_id is null and p.image_id is null) order by p.name, p.version
                 """, new { all = all ?? false });
         }).Needs(Permissions.AppRead);
 
@@ -33,7 +33,7 @@ public static class ContentApi
         {
             await using var db = await data.Open();
             if ((await SoftwareCatalog.PackageDeployedTo(db, id)).Length > 0 && !Permissions.Has(c.User().Permissions, Permissions.AppDeploy)) return Auth.Problem(403, "This package is deployed to computers, so changing it needs the permission to deploy software.");
-            if (await db.ExecuteScalarAsync<string?>("update package set state = 'Pending', error = '' where id = @id and app_type_id is null returning name", new { id }) is not { } name) return Auth.Problem(404, "The package no longer exists.");
+            if (await db.ExecuteScalarAsync<string?>("update package set state = 'Pending', error = '' where id = @id and app_type_id is null and image_id is null returning name", new { id }) is not { } name) return Auth.Problem(404, "The package no longer exists.");
             await c.Audit(db, "Update content", "Package", name);
             library.Signal();
             return Results.NoContent();
@@ -44,8 +44,8 @@ public static class ContentApi
             await using var db = await data.Open();
             var dps = (await db.QueryAsync<int>("select dp_id from package_target where package_id = @id", new { id })).ToList();
             string? name;
-            try { name = await db.ExecuteScalarAsync<string?>("delete from package where id = @id and app_type_id is null returning name", new { id }); }
-            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation) { return Auth.Problem(409, "A program of this package is deployed. Delete its deployments first."); }
+            try { name = await db.ExecuteScalarAsync<string?>("delete from package where id = @id and app_type_id is null and image_id is null returning name", new { id }); }
+            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation) { return Auth.Problem(409, "A program of this package is deployed or used in a task sequence. Remove that first."); }
             if (name is null) return Auth.Problem(404, "The package no longer exists.");
             await c.Audit(db, "Delete package", "Package", name);
             library.Signal(clean: true);
@@ -134,7 +134,7 @@ public static class ContentApi
             await using var tx = await db.BeginTransactionAsync();
             var created = id is null;
             id = await db.ExecuteScalarAsync<int?>(created ? "insert into package (name, manufacturer, version, description, source, created_by) values (@name, @manufacturer, @version, @description, @source, @user) returning id"
-                : "update package set name = @name, manufacturer = @manufacturer, version = @version, description = @description, source = @source, state = case when source <> @source then 'Pending' else state end where id = @id and app_type_id is null returning id", p, tx);
+                : "update package set name = @name, manufacturer = @manufacturer, version = @version, description = @description, source = @source, state = case when source <> @source then 'Pending' else state end where id = @id and app_type_id is null and image_id is null returning id", p, tx);
             if (id is null) return Auth.Problem(404, "The package no longer exists.");
             if (created && send) await SetTargets(db, tx, id.Value, r.DpIds, r.GroupIds);
             await c.Audit(db, created ? "Create package" : "Change package", "Package", p.name, detail: p.source, tx: tx);
@@ -164,8 +164,9 @@ public static class ContentApi
         }).Needs(Permissions.SiteManage);
 
         // Without a path: the allowed top folders. Otherwise what is in one folder.
-        api.MapGet("/sources", async (string? path, Database data, ContentLibrary library) =>
+        api.MapGet("/sources", async (string? path, HttpContext c, Database data, ContentLibrary library) =>
         {
+            if (!MayAdd(c)) return Auth.Problem(403, "You do not have permission to do this.");
             await using var db = await data.Open();
             if (string.IsNullOrEmpty(path)) return Results.Ok(new { path = "", parent = (string?)null, folders = (await library.Roots(db)).Select(r => new { name = r, path = r }), files = Array.Empty<object>() });
             try
@@ -179,11 +180,12 @@ public static class ContentApi
                 });
             }
             catch (Exception e) when (e is ContentException or IOException or UnauthorizedAccessException) { return Auth.Problem(400, e.Message); }
-        }).Needs(Permissions.AppManage);
+        }).Needs(Permissions.AppRead);
 
         // Files sent from the browser. They land in the site's own source folder, never anywhere else.
         api.MapPut("/sources/upload", async (string path, HttpContext c, Database data, ContentLibrary library) =>
         {
+            if (!MayAdd(c)) return Auth.Problem(403, "You do not have permission to do this.");
             if (Manifest.PathProblem(path) is { } bad) return Auth.Problem(400, $"\"{path}\" {bad}.");
             if (!path.Contains('/')) return Auth.Problem(400, "Files must be put in a folder.");
             if (c.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit) limit.MaxRequestBodySize = null;
@@ -206,6 +208,9 @@ public static class ContentApi
             await using var log = await data.Open();
             await c.Audit(log, "Upload file", "Package source", path);
             return Results.Ok(new { folder });
-        }).Needs(Permissions.AppManage);
+        }).Needs(Permissions.AppRead);
     }
+
+    // Both packages and operating system images start with files on the site server
+    static bool MayAdd(HttpContext c) => Permissions.Has(c.User().Permissions, Permissions.AppManage) || Permissions.Has(c.User().Permissions, Permissions.OsdManage);
 }

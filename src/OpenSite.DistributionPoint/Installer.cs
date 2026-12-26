@@ -85,7 +85,8 @@ static class Installer
             Run("sc.exe", "failure", Service, "reset=", "86400", "actions=", "restart/10000/restart/60000/restart/300000");
         }
         Run("netsh.exe", "advfirewall", "firewall", "delete", "rule", $"name={Rule}");
-        Must("Opening the port in Windows Firewall", "netsh.exe", "advfirewall", "firewall", "add", "rule", $"name={Rule}", "dir=in", "action=allow", "protocol=TCP", $"localport={port}", "profile=domain,private", $"program={Target}");
+        Must("Opening the port in Windows Firewall", "netsh.exe", "advfirewall", "firewall", "add", "rule", $"name={Rule}", "dir=in", "action=allow", "protocol=TCP", $"localport={port},8646", "profile=domain,private", $"program={Target}");
+        Must("Opening the network boot ports in Windows Firewall", "netsh.exe", "advfirewall", "firewall", "add", "rule", $"name={Rule}", "dir=in", "action=allow", "protocol=UDP", "localport=67,69,4011", "profile=domain,private", $"program={Target}");
     }
 
     static void SetUpLinux(string dir, int port, string content)
@@ -121,6 +122,9 @@ static class Installer
             ProtectControlGroups=yes
             RestrictSUIDSGID=yes
             RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+            # For network boot, which always uses the ports 67 and 69
+            AmbientCapabilities=CAP_NET_BIND_SERVICE
+            CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 
             [Install]
             WantedBy=multi-user.target
@@ -128,11 +132,15 @@ static class Installer
             """.ReplaceLineEndings("\n"));
         Must("Loading the service", "systemctl", "daemon-reload");
         Must("Turning on the service", "systemctl", "enable", "--quiet", Unit);
-        if (Run("ufw", "status") is { Code: 0 } u && u.Output.Contains("Status: active")) Must("Opening the port in ufw", "ufw", "allow", $"{port}/tcp");
+        string[] ports = [$"{port}/tcp", "8646/tcp", "67/udp", "69/udp", "4011/udp"]; // the last four are for network boot
+        if (Run("ufw", "status") is { Code: 0 } u && u.Output.Contains("Status: active")) foreach (var p in ports) Must("Opening the port in ufw", "ufw", "allow", p);
         if (Run("firewall-cmd", "--state").Code == 0)
         {
-            Must("Opening the port in firewalld", "firewall-cmd", "--permanent", $"--add-port={port}/tcp");
-            Must("Opening the port in firewalld", "firewall-cmd", $"--add-port={port}/tcp");
+            foreach (var p in ports)
+            {
+                Must("Opening the port in firewalld", "firewall-cmd", "--permanent", $"--add-port={p}");
+                Must("Opening the port in firewalld", "firewall-cmd", $"--add-port={p}");
+            }
         }
     }
 

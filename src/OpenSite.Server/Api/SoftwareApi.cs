@@ -12,11 +12,12 @@ public sealed record DeploymentInput(int? AppId, int? ProgramId, int CollectionI
 public sealed record WindowInput(string? Name, int Days, int StartMinute, int Minutes);
 public sealed record WindowsInput(WindowInput[]? Windows);
 
+/// <summary>What a person entered is not valid. The message is shown to them.</summary>
+public sealed class InputException(string message) : Exception(message);
+
 /// <summary>Applications, programs in packages, deployments and maintenance windows.</summary>
 public static class SoftwareApi
 {
-    sealed class InputException(string message) : Exception(message);
-
     public static void Map(RouteGroupBuilder api)
     {
         MapApplications(api);
@@ -51,18 +52,20 @@ public static class SoftwareApi
     static int[] Codes(int[]? codes, params int[] normal) => codes is { Length: > 50 } ? throw new InputException("There are too many exit codes.") : codes ?? normal;
     static string Command(string? c, string what) => string.IsNullOrWhiteSpace(c) || c.Length > 4000 || c.AsSpan().IndexOfAny('\0', '\r', '\n') >= 0 ? throw new InputException($"Enter {what}: one line of up to 4000 characters.") : c.Trim();
 
+    public static void CheckRule(DetectionRule d, string name)
+    {
+        if (string.IsNullOrWhiteSpace(d.Path) || d.Path.Length > 20000) throw new InputException($"{name}: a detection rule is not complete.");
+        if (d.Kind is not ("file" or "registry" or "msi" or "script") || d.Test is not ("exists" or "equals" or "version")) throw new InputException($"{name}: a detection rule has an unknown type.");
+        if (d.Test == "equals" && (d.Kind != "registry" || d.Value is null) || d.Test == "version" && (d.Kind == "script" || !System.Text.RegularExpressions.Regex.IsMatch(d.Value ?? "", @"^\d{1,9}(\.\d{1,9}){0,3}$"))) throw new InputException($"{name}: enter the value to compare with. Versions look like 1.2.3.4.");
+        if (d.Kind == "msi" && !Guid.TryParseExact(d.Path, "B", out _)) throw new InputException($"{name}: a product code looks like {{12345678-1234-1234-1234-123456789ABC}}.");
+        if (d.Kind == "registry" && !System.Text.RegularExpressions.Regex.IsMatch(d.Path, @"^HK(LM|CR|U)\\.+")) throw new InputException($"{name}: a registry key must start with HKLM\\, HKCR\\ or HKU\\.");
+    }
+
     static TypeSettings Check(TypeInput t)
     {
         if (string.IsNullOrWhiteSpace(t.Name) || t.Name.Length > 200) throw new InputException("Each deployment type needs a name of up to 200 characters.");
         if (t.Detection is not { Length: > 0 and <= 20 } rules) throw new InputException($"{t.Name}: add 1 to 20 detection rules. Without one, the agent cannot tell whether the application is installed.");
-        foreach (var d in rules)
-        {
-            if (string.IsNullOrWhiteSpace(d.Path) || d.Path.Length > 20000) throw new InputException($"{t.Name}: a detection rule is not complete.");
-            if (d.Kind is not ("file" or "registry" or "msi" or "script") || d.Test is not ("exists" or "equals" or "version")) throw new InputException($"{t.Name}: a detection rule has an unknown type.");
-            if (d.Test == "equals" && (d.Kind != "registry" || d.Value is null) || d.Test == "version" && (d.Kind == "script" || !System.Text.RegularExpressions.Regex.IsMatch(d.Value ?? "", @"^\d{1,9}(\.\d{1,9}){0,3}$"))) throw new InputException($"{t.Name}: enter the value to compare with. Versions look like 1.2.3.4.");
-            if (d.Kind == "msi" && !Guid.TryParseExact(d.Path, "B", out _)) throw new InputException($"{t.Name}: a product code looks like {{12345678-1234-1234-1234-123456789ABC}}.");
-            if (d.Kind == "registry" && !System.Text.RegularExpressions.Regex.IsMatch(d.Path, @"^HK(LM|CR|U)\\.+")) throw new InputException($"{t.Name}: a registry key must start with HKLM\\, HKCR\\ or HKU\\.");
-        }
+        foreach (var d in rules) CheckRule(d, t.Name);
         var n = t.Needs ?? new(null, null, null, null, null);
         if (n.Architectures?.Any(a => a is not ("x64" or "Arm64")) == true || n.Edition is not (null or "" or "workstation" or "server") || n.MinBuild < 0 || n.MinMemoryMb < 0 || n.MinDiskMb < 0) throw new InputException($"{t.Name}: a requirement is not valid.");
         return new(Command(t.Install, $"the installation command of {t.Name}"), string.IsNullOrWhiteSpace(t.Uninstall) ? null : Command(t.Uninstall, "the uninstall command"), Timeout(t.TimeoutMinutes), Codes(t.SuccessCodes, 0, 1707), Codes(t.RestartCodes, 3010, 1641), rules,
@@ -123,7 +126,7 @@ public static class SoftwareApi
             var name = await Name(db, id);
             var on = (await db.QueryAsync<int>("select distinct t.dp_id from package_target t join package p on p.id = t.package_id join app_type a on a.id = p.app_type_id where a.app_id = @id", new { id })).ToList();
             try { if (await db.ExecuteAsync("delete from application where id = @id", new { id }) == 0) return Auth.Problem(404, "The application no longer exists."); }
-            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation) { return Auth.Problem(409, "This application is deployed, or another application depends on it or replaces it. Remove that first."); }
+            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation) { return Auth.Problem(409, "This application is deployed, a task sequence uses it, or another application depends on it or replaces it. Remove that first."); }
             await c.Audit(db, "Delete application", "Application", name);
             library.Signal(clean: true);
             foreach (var d in on) dps.Wake(d);
@@ -285,7 +288,7 @@ public static class SoftwareApi
             }
             catch (InputException e) { return Auth.Problem(400, e.Message); }
             catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation) { return Auth.Problem(409, "Two programs have the same name."); }
-            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation) { return Auth.Problem(409, "A program that is deployed cannot be removed. Delete its deployments first."); }
+            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation) { return Auth.Problem(409, "A program that is deployed or used in a task sequence cannot be removed."); }
             await c.Audit(db, "Change programs", "Package", name, detail: string.Join("; ", list.Select(p => p.Name)), tx: tx);
             await tx.CommitAsync();
             await SoftwareCatalog.Wake(db, notifier, c.User().UserName, used);
@@ -299,24 +302,24 @@ public static class SoftwareApi
             (count(*) filter (where s.state = 'Failed'))::int as failed, (count(*) filter (where s.state in ('Requirements not met', 'Skipped')))::int as other, (count(*) filter (where s.state = 'Available'))::int as offered, (count(*) filter (where s.state is null))::int as unknown
         """;
     const string Columns = """
-        d.id, d.app_id as "appId", d.program_id as "programId", d.collection_id as "collectionId", coalesce(trim(a.name || ' ' || a.version), trim(p.name || ' ' || p.version) || ': ' || g.name) as name, l.name as collection, d.uninstall, d.required,
+        d.id, d.app_id as "appId", d.program_id as "programId", d.collection_id as "collectionId", coalesce(trim(a.name || ' ' || a.version), q.name, trim(p.name || ' ' || p.version) || ': ' || g.name) as name, d.sequence_id as "sequenceId", l.unknown, l.name as collection, d.uninstall, d.required,
         d.available_at as "availableAt", d.deadline, d.any_time as "anyTime", d.restart, d.quiet, d.enabled, d.run_no as "runNo", d.created_by as "createdBy", d.created_at as "createdAt"
         """;
-    const string From = "from deployment d join collection l on l.id = d.collection_id left join application a on a.id = d.app_id left join package_program g on g.id = d.program_id left join package p on p.id = g.package_id";
+    const string From = "from deployment d join collection l on l.id = d.collection_id left join application a on a.id = d.app_id left join package_program g on g.id = d.program_id left join package p on p.id = g.package_id left join task_sequence q on q.id = d.sequence_id";
 
     static void MapDeployments(RouteGroupBuilder api)
     {
         api.MapGet("/deployments", async (Database data) =>
         {
             await using var db = await data.Open();
-            return await db.QueryAsync($"select {Columns}, x.* {From} left join lateral (select {Groups} from collection_member m left join deployment_status s on s.deployment_id = d.id and s.device_id = m.device_id and s.run_no = d.run_no where m.collection_id = d.collection_id) x on true order by d.id desc");
+            return await db.QueryAsync($"select {Columns}, x.* {From} left join lateral (select {Groups} from (select device_id from collection_member where collection_id = d.collection_id union select device_id from deployment_status where deployment_id = d.id and l.unknown) m left join deployment_status s on s.deployment_id = d.id and s.device_id = m.device_id and s.run_no = d.run_no) x on true order by d.id desc");
         }).Needs(Permissions.MonitoringRead);
 
         api.MapGet("/deployments/{id:int}/devices", async (int id, Database data) =>
         {
             await using var db = await data.Open();
             return await db.QueryAsync("""
-                select v.id, v.name, coalesce(s.state, case when v.key_hash is null then 'No agent' else 'Unknown' end) as state, s.code, coalesce(s.message, '') as message, s.changed_at as "changedAt" from deployment d join collection_member m on m.collection_id = d.collection_id join device v on v.id = m.device_id
+                select v.id, v.name, coalesce(s.state, case when v.key_hash is null and d.sequence_id is null then 'No agent' else 'Unknown' end) as state, s.code, coalesce(s.message, '') as message, s.changed_at as "changedAt" from deployment d join collection l on l.id = d.collection_id join lateral (select device_id from collection_member where collection_id = d.collection_id union select device_id from deployment_status where deployment_id = d.id and l.unknown) m on true join device v on v.id = m.device_id
                     left join deployment_status s on s.deployment_id = d.id and s.device_id = v.id and s.run_no = d.run_no where d.id = @id order by v.name limit 5000
                 """, new { id });
         }).Needs(Permissions.MonitoringRead);
@@ -326,7 +329,7 @@ public static class SoftwareApi
             await using var db = await data.Open();
             return await db.QueryAsync($"""
                 select {Columns}, coalesce(s.state, 'Unknown') as state, s.code, coalesce(s.message, '') as message, s.changed_at as "changedAt" {From} join collection_member m on m.collection_id = d.collection_id and m.device_id = @id
-                    left join deployment_status s on s.deployment_id = d.id and s.device_id = @id and s.run_no = d.run_no where d.enabled order by 6
+                    left join deployment_status s on s.deployment_id = d.id and s.device_id = @id and s.run_no = d.run_no where d.enabled order by name
                 """, new { id });
         }).Needs(Permissions.DeviceRead);
 
@@ -336,7 +339,7 @@ public static class SoftwareApi
         api.MapPost("/deployments/{id:int}/run-again", async (int id, HttpContext c, Database data, Notifier notifier) =>
         {
             await using var db = await data.Open();
-            if (await db.ExecuteScalarAsync<int?>("update deployment set run_no = run_no + 1 where id = @id returning collection_id", new { id }) is not { } collection) return Auth.Problem(404, "The deployment no longer exists.");
+            if (await db.ExecuteScalarAsync<int?>("update deployment set run_no = run_no + 1 where id = @id and sequence_id is null returning collection_id", new { id }) is not { } collection) return Auth.Problem(404, "The deployment no longer exists.");
             await c.Audit(db, "Run deployment again", "Deployment", await Describe(db, id));
             await SoftwareCatalog.Wake(db, notifier, c.User().UserName, collection);
             return Results.NoContent();
@@ -346,14 +349,14 @@ public static class SoftwareApi
         {
             await using var db = await data.Open();
             var name = await Describe(db, id);
-            if (await db.ExecuteScalarAsync<int?>("delete from deployment where id = @id returning collection_id", new { id }) is not { } collection) return Auth.Problem(404, "The deployment no longer exists.");
+            if (await db.ExecuteScalarAsync<int?>("delete from deployment where id = @id and sequence_id is null returning collection_id", new { id }) is not { } collection) return Auth.Problem(404, "The deployment no longer exists.");
             await c.Audit(db, "Delete deployment", "Deployment", name);
             await SoftwareCatalog.Wake(db, notifier, c.User().UserName, collection);
             return Results.NoContent();
         }).Needs(Permissions.AppDeploy);
     }
 
-    static async Task<string> Describe(NpgsqlConnection db, int id) => await db.ExecuteScalarAsync<string?>($"select coalesce(trim(a.name || ' ' || a.version), trim(p.name || ' ' || p.version) || ': ' || g.name) || ' to ' || l.name {From} where d.id = @id", new { id }) ?? "";
+    static async Task<string> Describe(NpgsqlConnection db, int id) => await db.ExecuteScalarAsync<string?>($"select coalesce(trim(a.name || ' ' || a.version), q.name, trim(p.name || ' ' || p.version) || ': ' || g.name) || ' to ' || l.name {From} where d.id = @id", new { id }) ?? "";
 
     static async Task<IResult> SaveDeployment(int? id, DeploymentInput r, HttpContext c, Database data, Notifier notifier)
     {
@@ -376,7 +379,7 @@ public static class SoftwareApi
             // What is deployed and where stays fixed, so that a slip in an old deployment cannot hit other computers
             id = await db.ExecuteScalarAsync<int?>(created ? """
                 insert into deployment (app_id, program_id, collection_id, uninstall, required, available_at, deadline, any_time, restart, quiet, enabled, created_by) values (@AppId, @ProgramId, @CollectionId, @Uninstall, @Required, @available, @deadline, @AnyTime, @Restart, @Quiet, @enabled, @user) returning id
-                """ : "update deployment set required = @Required, available_at = @available, deadline = @deadline, any_time = @AnyTime, restart = @Restart, quiet = @Quiet, enabled = @enabled where id = @id and uninstall = @Uninstall returning id",
+                """ : "update deployment set required = @Required, available_at = @available, deadline = @deadline, any_time = @AnyTime, restart = @Restart, quiet = @Quiet, enabled = @enabled where id = @id and uninstall = @Uninstall and sequence_id is null returning id",
                 new { id, r.AppId, r.ProgramId, r.CollectionId, r.Uninstall, r.Required, available, deadline, r.AnyTime, r.Restart, r.Quiet, enabled = r.Enabled ?? true, user = c.User().UserName });
         }
         catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation) { return Auth.Problem(409, "This is already deployed to that collection. Change or delete the existing deployment."); }

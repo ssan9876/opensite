@@ -89,7 +89,7 @@ public sealed class SoftwareTests(SiteFixture site) : IClassFixture<SiteFixture>
     async Task<int> Collection(HttpClient admin, string name, params int[] devices)
     {
         await using var db = await site.Sql();
-        return await Id(admin.PostAsJsonAsync("/api/collections", new { name, limitingId = await db.ExecuteScalarAsync<int>("select id from collection where built_in"), rules = devices.Select(d => new { kind = "direct", deviceId = d }) }));
+        return await Id(admin.PostAsJsonAsync("/api/collections", new { name, limitingId = await db.ExecuteScalarAsync<int>("select id from collection where built_in and not unknown"), rules = devices.Select(d => new { kind = "direct", deviceId = d }) }));
     }
     static Task<int> Deploy(HttpClient admin, int collection, int? app = null, int? program = null, DateTimeOffset? deadline = null, bool uninstall = false, bool restart = false, bool anyTime = false) =>
         Id(admin.PostAsJsonAsync("/api/deployments", new { appId = app, programId = program, collectionId = collection, uninstall, required = deadline is not null, availableAt = DateTimeOffset.UtcNow.AddDays(-30), deadline, restart, anyTime }));

@@ -41,9 +41,9 @@ public sealed class ContentLibrary(Database data, DpNotifier notifier, Notifier 
         PrivateFiles.CreateFolder(Store.Root);
         PrivateFiles.CreateFolder(SourceFolder);
         await using var db = await data.Open(stop);
-        if (await db.QuerySingleOrDefaultAsync<(int Id, string Name, string Source)?>("update package set state = 'Processing', error = '', read_bytes = 0 where id = (select id from package where state = 'Pending' order by id limit 1) returning id, name, source") is { } p)
+        if (await db.QuerySingleOrDefaultAsync<(int Id, string Name, string Source, string Inner, int? Image)?>("update package set state = 'Processing', error = '', read_bytes = 0 where id = (select id from package where state = 'Pending' order by id limit 1) returning id, name, source, inner_path, image_id") is { } p)
         {
-            try { await Import(db, p.Id, p.Name, p.Source, stop); }
+            try { await Import(db, p.Id, p.Name, p.Source, p.Inner, p.Image, stop); }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { throw; }
             catch (Exception e) when (e is ContentException or IOException or UnauthorizedAccessException)
             {
@@ -65,18 +65,30 @@ public sealed class ContentLibrary(Database data, DpNotifier notifier, Notifier 
         return false;
     }
 
-    async Task Import(NpgsqlConnection db, int id, string name, string source, CancellationToken stop)
+    async Task Import(NpgsqlConnection db, int id, string name, string source, string inner, int? image, CancellationToken stop)
     {
-        var root = (await Folder(db, source)).FullName;
+        List<(string Path, string Relative)> list;
+        List<WimEdition> editions = [];
+        if (image is not null)
+        {
+            var file = await FilePath(db, source);
+            list = [(file, ImageFile(source, inner))];
+            using var look = new SourceFile(file, inner);
+            editions = Wim.Read(look.Stream);
+            if (editions.Count == 0) throw new ContentException("This image file is empty.");
+        }
+        else list = List((await Folder(db, source)).FullName);
         long read = 0, added = 0;
         var shown = DateTime.UtcNow;
         var files = new List<ManifestFile>();
-        foreach (var (path, relative) in List(root))
+        foreach (var (path, relative) in list)
         {
             var chunks = new List<ChunkRef>();
             long size = 0;
-            await using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.SequentialScan))
-                foreach (var part in Chunker.Split(f))
+            using (var f = new SourceFile(path, inner))
+            {
+                f.Stream.Position = 0;
+                foreach (var part in Chunker.Split(f.Stream))
                 {
                     var chunk = new ChunkRef(ChunkStore.Hash(part.Span), part.Length);
                     // Reading an existing chunk back repairs a damaged library: the bad copy is replaced
@@ -88,6 +100,7 @@ public sealed class ContentLibrary(Database data, DpNotifier notifier, Notifier 
                     shown = DateTime.UtcNow;
                     if (await db.ExecuteAsync("update package set read_bytes = @read where id = @id", new { id, read }) == 0) return; // deleted meanwhile
                 }
+            }
             files.Add(new(relative, size, [.. chunks]));
         }
         if (files.Count == 0) throw new ContentException("The source folder has no files.");
@@ -104,6 +117,7 @@ public sealed class ContentLibrary(Database data, DpNotifier notifier, Notifier 
                 with c as (insert into content (package_id, number, manifest, size, files, new_bytes) values (@id, @number, @hash, @read, @count, @added) returning id)
                 update package set content_id = c.id from c where package.id = @id
                 """, new { id, number = old.Number + 1, hash, read, count = files.Count, added }, tx);
+        if (image is not null) await db.ExecuteAsync("update os_image set editions = @editions::jsonb, boot_index = case when boot_index <= @count then boot_index else 1 end where id = @image", new { image, count = editions.Count, editions = System.Text.Json.JsonSerializer.Serialize(editions, System.Text.Json.JsonSerializerOptions.Web) }, tx);
         await db.ExecuteAsync("update package set state = 'Ready', read_bytes = @read where id = @id and state = 'Processing'", new { id, read }, tx);
         await tx.CommitAsync(stop);
         await Database.Status(db, "Information", "Content library", old.Manifest == hash ? $"{name} was read again; nothing has changed." : $"{name}: version {old.Number + 1} is ready, {files.Count} files, {Size(read)}, of which {Size(added)} is new.");
@@ -162,6 +176,19 @@ public sealed class ContentLibrary(Database data, DpNotifier notifier, Notifier 
         for (var d = dir; d is not null && Inside(d.FullName, root); d = d.Parent)
             if (d.LinkTarget is not null && !Path.TrimEndingDirectorySeparator(d.FullName).Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)))) throw new ContentException($"{d.FullName} is a link. Links are not followed in package sources.");
         return dir;
+    }
+
+    /// <summary>The name under which an image is stored, whatever its source was called.</summary>
+    public static string ImageFile(string source, string inner) => (inner.Length > 0 ? inner : source).EndsWith(".esd", StringComparison.OrdinalIgnoreCase) ? "image.esd" : "image.wim";
+
+    /// <summary>One file in an allowed folder.</summary>
+    public async Task<string> FilePath(NpgsqlConnection db, string path)
+    {
+        if (!Path.IsPathFullyQualified(path) || path.IndexOf('\0') >= 0) throw new ContentException("The source file is not a full path.");
+        var file = new FileInfo(Path.Combine((await Folder(db, Path.GetDirectoryName(path) ?? path)).FullName, Path.GetFileName(path)));
+        if (!file.Exists) throw new ContentException($"The source file {path} does not exist.");
+        if (file.LinkTarget is not null) throw new ContentException($"{path} is a link. Links are not followed in package sources.");
+        return file.FullName;
     }
 
     static List<(string Path, string Relative)> List(string root)

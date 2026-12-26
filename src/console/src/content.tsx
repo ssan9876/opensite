@@ -154,9 +154,11 @@ function TransferFields({ value: r, onChange }: { value: Rules; onChange: (r: Ru
 }
 
 export function DpProperties({ point: p, onClose, onDone }: { point: any } & Done) {
-  const [rules, setRules] = useState<Rules>({ limit: String(p.limitMbps ?? ''), start: String(p.hoursStart ?? ''), end: String(p.hoursEnd ?? ''), days: String(p.validateDays) }), [groups, setGroups] = useState<number[]>(p.groupIds), [boundaries, setBoundaries] = useState<number[]>(p.boundaryGroupIds), [sets] = useList('/dp-groups'), [areas] = useList('/boundary-groups')
-  return <FormDialog title={`${p.hostName} Properties`} onClose={onClose} onSubmit={async () => { await api('PUT', `/distribution-points/${p.id}`, { port: p.port, ...rulesBody(rules), groupIds: groups, boundaryGroupIds: boundaries }); onDone() }}>
+  const [rules, setRules] = useState<Rules>({ limit: String(p.limitMbps ?? ''), start: String(p.hoursStart ?? ''), end: String(p.hoursEnd ?? ''), days: String(p.validateDays) }), [pxe, setPxe] = useState<boolean>(p.pxe), [delay, setDelay] = useState(String(p.pxeDelay)), [groups, setGroups] = useState<number[]>(p.groupIds), [boundaries, setBoundaries] = useState<number[]>(p.boundaryGroupIds), [sets] = useList('/dp-groups'), [areas] = useList('/boundary-groups')
+  return <FormDialog title={`${p.hostName} Properties`} onClose={onClose} onSubmit={async () => { await api('PUT', `/distribution-points/${p.id}`, { port: p.port, ...rulesBody(rules), groupIds: groups, boundaryGroupIds: boundaries, pxe, pxeDelay: Number(delay) }); onDone() }}>
     {p.builtIn ? <p>The site server hands out its own content library, so there are no transfers to set up.</p> : <TransferFields value={rules} onChange={setRules} />}
+    <label className="tick"><input type="checkbox" checked={pxe} onChange={e => setPxe(e.target.checked)} /> Start computers from the network (PXE)</label><p className="hint">Works beside your DHCP server without changing it. Only computers with a task sequence deployment get an answer. In other subnets, the router must also forward DHCP requests to this server.</p>
+    {pxe && <Text label="Answer after (seconds)" type="number" value={delay} onChange={setDelay} hint="Usually 0. A higher number lets another PXE server answer first." />}
     <Checks legend="Boundary groups" items={areas.map(a => ({ id: a.id, label: a.name }))} chosen={boundaries} onChange={setBoundaries} none="Loading…" /><br /><Checks legend="Distribution point groups" items={sets.map(g => ({ id: g.id, label: g.name }))} chosen={groups} onChange={setGroups} none="There are no groups yet." /></FormDialog>
 }
 

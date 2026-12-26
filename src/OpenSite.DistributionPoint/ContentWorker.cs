@@ -35,6 +35,8 @@ public sealed class ContentWorker(DpState state, ILogger<ContentWorker> log, Tim
         Signal(_work);
     }
 
+    public bool Holds(string manifest) { lock (_gate) return _held.Values.Any(h => h.Manifest == manifest); }
+
     public DpItemStatus[] Statuses()
     {
         lock (_gate)

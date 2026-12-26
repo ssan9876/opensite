@@ -75,6 +75,7 @@ public static class ServerApp
         b.Services.AddSingleton<CollectionEvaluator>().AddHostedService(s => s.GetRequiredService<CollectionEvaluator>());
         b.Services.AddSingleton<DirectorySync>().AddHostedService(s => s.GetRequiredService<DirectorySync>());
         b.Services.AddSingleton<ContentLibrary>().AddHostedService(s => s.GetRequiredService<ContentLibrary>());
+        b.Services.AddSingleton<OsdService>().AddHostedService<SiteBoot>();
         b.Services.AddHostedService<Maintenance>();
         b.WebHost.UseKestrelHttpsConfiguration().ConfigureKestrel(k =>
         {
@@ -132,6 +133,8 @@ public static class ServerApp
         ContentApi.Map(api);
         DistributionApi.Map(api);
         SoftwareApi.Map(api);
+        OsdApi.Map(api);
+        OsdApi.MapComputers(app);
         ClientApi.Map(app);
         DpApi.Map(app);
         app.Map("/api/{**rest}", () => Auth.Problem(404, "Not found.")).WithMetadata(new AnonymousApi());

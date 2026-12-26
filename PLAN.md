@@ -1,7 +1,7 @@
 # SCCM-style endpoint management platform: build plan
 
 Working name: **OpenSite** (placeholder; rename any time before Phase 1).
-Status, 2026-12-25: Phases 1 and 2 built; see the status sections below. Phase 0 mostly passed; a full Windows install is still to be tested (`spikes/phase0/README.md`).
+Status, 2026-12-25: Phases 1 to 5 built; see the status sections below. **Installing a real Windows image is still to be tested**, which also leaves Phases 0 and 5 not fully proven.
 
 ## 1. What we are building
 
@@ -220,6 +220,22 @@ and supersedence are tested with a simulated clock and computer.
 Still open from Phase 4:
 - Not tested: the agent installing software as a Windows service (SYSTEM), a real restart, a real .msi installation, Software Center notifications, x64 PCs.
 - Moved to Phase 7: running as the signed-in user, repeating schedules, downloading before the deadline, user collections, security roles limited to collections.
+
+### Phase 5 status (2026-12-25)
+
+Built: network boot (PXE) on the site server and on distribution points, beside an existing DHCP server; boot and operating system images from .wim, .esd
+or ISO files; task sequences made by a wizard; the engine in Windows PE and in the installed Windows; import of new computers; required and available
+deployments with the safeguards of section 4; live progress and log in Monitoring. The guide is `docs/IMAGING.md`.
+
+Tested in the emulated lab, Secure Boot on, with **Windows PE on the disk as a stand-in for Windows**: a blank computer went from PXE through partitioning,
+image, restart, enrolment, an application that needs a restart and a second application in 17 minutes, without input. Also the browser
+test, 86 unit and integration tests, and an upgrade from Phase 4 on Ubuntu.
+The same install passed with a separate Linux distribution point doing the network boot and handing out all content.
+
+The "done when" of this phase is **not met yet**. Still open:
+- Needs the Windows ISO and the x64 PC: a real Windows image, the answer file and first-run pages, the administrator password, joining a domain, reading a real ISO, real network cards.
+- Not tested: a server in another subnet with DHCP forwarding, PXE on a Windows server, a PC that trusts only Microsoft's 2023 certificate.
+- Moved to Phase 6: free editing of steps, driver packages, capture, USB media, variables per device and collection, starting from a running Windows, a progress window in the installed Windows.
 
 ### Software updates later
 WSUS only runs on Windows. The likely design is agents scanning with the Windows Update

@@ -21,7 +21,7 @@ public static class DeviceApi
         """;
     const string Columns = $"""
         d.id, d.name, d.domain, {Status} as status, d.user_name as "userName", d.os_name as "osName", d.os_version as "osVersion", d.manufacturer, d.model, d.serial_number as "serialNumber",
-        d.architecture, d.agent_version as "agentVersion", d.addresses, d.enrolled_at as "enrolledAt", d.last_seen as "lastSeen", d.last_inventory as "lastInventory", d.blocked, d.uid, (d.ad_guid is not null) as "inDirectory"
+        d.architecture, d.agent_version as "agentVersion", d.addresses, d.enrolled_at as "enrolledAt", d.last_seen as "lastSeen", d.last_inventory as "lastInventory", d.blocked, d.uid, d.macs, d.hardware_id as "hardwareId", (d.ad_guid is not null) as "inDirectory"
         """;
 
     public static void Map(RouteGroupBuilder api)
@@ -132,7 +132,7 @@ public static class DeviceApi
             await using var db = await data.Open();
             return await db.QueryAsync("""
                 select id, name, created_by as "createdBy", created_at as "createdAt", expires_at as "expiresAt", max_uses as "maxUses", uses, allow_replace as "allowReplace",
-                    case when expires_at < now() then 'Expired' when uses >= max_uses then 'Used up' else 'Active' end as status from enrollment_token order by id desc
+                    case when expires_at < now() then 'Expired' when uses >= max_uses then 'Used up' else 'Active' end as status from enrollment_token where device_id is null order by id desc
                 """);
         }).Needs(Permissions.DeviceRead);
 
@@ -166,7 +166,7 @@ public static class DeviceApi
         {
             await using var db = await data.Open();
             return await db.QueryAsync("""
-                select c.id, c.name, c.description, c.limiting_id as "limitingId", l.name as "limitingName", c.built_in as "builtIn", c.evaluated_at as "evaluatedAt", c.changed_at as "changedAt", c.last_error as "lastError",
+                select c.id, c.name, c.description, c.limiting_id as "limitingId", l.name as "limitingName", c.built_in as "builtIn", c.unknown, c.protected, c.evaluated_at as "evaluatedAt", c.changed_at as "changedAt", c.last_error as "lastError",
                     case when c.last_error = '' then 'OK' else 'Error' end as status, (select count(*)::int from collection_member m where m.collection_id = c.id) as members,
                     (select count(*)::int from collection_rule r where r.collection_id = c.id) as rules from collection c left join collection l on l.id = c.limiting_id order by c.name
                 """);

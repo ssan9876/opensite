@@ -6,8 +6,11 @@ You need PostgreSQL 15 or later, on this server or another one, and a login that
 
 **Ubuntu/Debian:** `sudo apt install ./opensite-server_<version>_amd64.deb`
 **Red Hat family:** `sudo dnf install ./opensite-server-<version>-1.x86_64.rpm`
-**Windows:** run `OpenSiteServerSetup.exe`. It installs a service, allows TCP 8643 through Windows Firewall on domain
+**Windows:** run `OpenSiteServerSetup.exe`. It installs a service, allows its ports through Windows Firewall on domain
 and private networks, and opens the wizard.
+
+Ports: TCP 8643 for the console, agents and content. Only for starting computers from the network: UDP 67, 69 and 4011 and TCP 8646.
+On Linux, open them yourself if a firewall is on, for example `sudo ufw allow 8643/tcp`.
 
 Then open `https://<server>:8643/`. The browser warns about the certificate because the site issues its own.
 Enter the setup code from `/var/lib/opensite/setup-token.txt` or `C:\ProgramData\OpenSite\setup-token.txt` and follow the wizard.

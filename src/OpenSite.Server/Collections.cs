@@ -58,7 +58,7 @@ public sealed class CollectionEvaluator(Database data, ILogger<CollectionEvaluat
                     with want as materialized (
                         (select device_id as id from collection_rule where collection_id = @id and kind = 'direct'
                          union select m.device_id from collection_member m join collection_rule r on r.other_id = m.collection_id where r.collection_id = @id and r.kind = 'include'
-                         union select d.id from device d where (select built_in from collection where id = @id)
+                         union select d.id from device d where (select built_in and not unknown from collection where id = @id)
                          {rules})
                         except select m.device_id from collection_member m join collection_rule r on r.other_id = m.collection_id where r.collection_id = @id and r.kind = 'exclude'
                     ), allowed as materialized (

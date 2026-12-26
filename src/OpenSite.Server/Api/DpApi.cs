@@ -73,6 +73,8 @@ public static class DpApi
 
         dp.MapPost("/check-in", CheckIn).WithMetadata(new RequestSizeLimitAttribute(16 * 1024 * 1024));
 
+        dp.MapPost("/pxe", async (PxeQuestion q, HttpContext c, OsdService osd) => Results.Ok(await osd.Ask(q, c.Me().Id) ?? new(0, false, "")));
+
         dp.MapGet("/wait", async (HttpContext c, DpNotifier notifier, IHostApplicationLifetime life) =>
         {
             var woken = notifier.Register(c.Me().Id);
@@ -98,15 +100,15 @@ public static class DpApi
         return Serve(library, manifest, chunk);
     }
 
-    static async Task<IResult> CheckIn(DpCheckIn r, HttpContext c, Database data, Pki pki)
+    static async Task<IResult> CheckIn(DpCheckIn r, HttpContext c, Database data, Pki pki, OsdService osd, Listener listener)
     {
         if (r.Nonce is not { Length: >= 16 and <= 100 }) return Auth.Problem(400, "The check-in is not valid.");
         var me = c.Me();
         await using var db = await data.Open();
         await db.ExecuteAsync("""
-            update distribution_point set free_bytes = @FreeBytes, total_bytes = @TotalBytes, port = case when @Port between 1 and 65535 then @Port else port end where id = @Id;
+            update distribution_point set free_bytes = @FreeBytes, total_bytes = @TotalBytes, port = case when @Port between 1 and 65535 then @Port else port end, pxe_status = @Pxe where id = @Id;
             update site_system set version = @Version, platform = @Platform, last_seen = now() where id = (select system_id from distribution_point where id = @Id)
-            """, new { me.Id, r.FreeBytes, r.TotalBytes, r.Port, Version = Inventory.Text(r.Version, 32), Platform = Inventory.Text(r.Platform, 40) });
+            """, new { me.Id, r.FreeBytes, r.TotalBytes, r.Port, Pxe = r.Pxe is null ? null : Inventory.Text(r.Pxe, 500), Version = Inventory.Text(r.Version, 32), Platform = Inventory.Text(r.Platform, 40) });
         var items = (r.Items ?? []).Where(i => i is not null && ChunkStore.IsHash(i.Manifest) && i.State is DpStates.Waiting or DpStates.Downloading or DpStates.Validating or DpStates.Complete or DpStates.Failed).DistinctBy(i => i.Package).ToList();
         if (items.Count > 0)
         {
@@ -131,6 +133,6 @@ public static class DpApi
             select p.id, trim(p.name || ' ' || p.version), c.manifest, c.size, coalesce(s.validate_no, 0) from package_target t join package p on p.id = t.package_id join content c on c.id = p.content_id
                 left join dp_content s on s.dp_id = t.dp_id and s.package_id = t.package_id where t.dp_id = @Id order by c.created_at
             """, new { me.Id })).Select(a => new DpItem(a.Package, a.Name, a.Manifest, a.Size, a.ValidateNo)).ToArray();
-        return Results.Ok(Trust.SignDp(new(me.Uid, r.Nonce, assigned, s.Limit, s.Start, s.End, s.Days), pki.SigningCertificate));
+        return Results.Ok(Trust.SignDp(new(me.Uid, r.Nonce, assigned, s.Limit, s.Start, s.End, s.Days, await osd.Settings(db, me.Id, listener.Port)), pki.SigningCertificate));
     }
 }

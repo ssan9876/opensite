@@ -22,5 +22,6 @@
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.0" />
     <PackageReference Include="Microsoft.Extensions.Hosting.Systemd" Version="10.0.0" />
     <ProjectReference Include="../OpenSite.Protocol/OpenSite.Protocol.csproj" />
+    <ProjectReference Include="../OpenSite.Boot/OpenSite.Boot.csproj" />
   </ItemGroup>
 </Project>

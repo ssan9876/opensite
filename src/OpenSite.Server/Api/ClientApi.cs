@@ -23,6 +23,8 @@ public static class ClientApi
         var data = c.RequestServices.GetRequiredService<Database>();
         if (!data.IsConfigured) { await Deny(c, 409, "This server has not been set up yet."); return; }
         if (c.GetEndpoint()?.Metadata.GetMetadata<AnonymousApi>() is not null) { await next(); return; }
+        // A computer in Windows PE has only a ticket, which the content handler checks
+        if (c.Connection.ClientCertificate is null && c.Request.Path.StartsWithSegments("/content")) { await next(); return; }
         if (c.Connection.ClientCertificate is not { } cert) { await Deny(c, 401, "A device certificate is needed."); return; }
         await using (var db = await data.Open(c.RequestAborted))
         {
@@ -142,13 +144,13 @@ public static class ClientApi
         await using var db = await data.Open();
         await using var tx = await db.BeginTransactionAsync();
         await db.ExecuteAsync("lock table device in share row exclusive mode", transaction: tx); // two enrolments of one computer must not both insert
-        var token = await db.QuerySingleOrDefaultAsync<(int Id, string Name, bool Replace)?>("""
-            update enrollment_token set uses = uses + 1 where token_hash = @token and expires_at > now() and (max_uses is null or uses < max_uses) returning id, name, allow_replace
+        var token = await db.QuerySingleOrDefaultAsync<(int Id, string Name, bool Replace, int? Device)?>("""
+            update enrollment_token set uses = uses + 1 where token_hash = @token and expires_at > now() and (max_uses is null or uses < max_uses) returning id, name, allow_replace, device_id
             """, new { token = HashToken(r.Token) }, tx);
         if (token is not { } t) return Auth.Problem(403, "The installation token is not valid, has expired or was already used. Create a new install command in the console.");
 
         // The same hardware must not silently take over an enrolled device, because it would then receive that device's policies
-        var known = await db.QueryFirstOrDefaultAsync<int?>("select id from device where hardware_id = @HardwareId and key_hash is not null order by last_seen desc limit 1", clean, tx);
+        var known = t.Device ?? await db.QueryFirstOrDefaultAsync<int?>("select id from device where hardware_id = @HardwareId and key_hash is not null order by last_seen desc limit 1", clean, tx);
         if (known is not null && !t.Replace)
             return Auth.Problem(409, "This computer is already enrolled. Delete it in the console first, or use an install command that allows replacing devices.");
         // Otherwise adopt the record that Active Directory discovery made for this computer, if there is one

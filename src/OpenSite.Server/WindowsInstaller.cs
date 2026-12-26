@@ -82,9 +82,13 @@ public static class WindowsInstaller
             Must("Registering the service", "sc.exe", "create", Service, "binPath=", $"\"{Target}\" run", "start=", "auto", "DisplayName=", "OpenSite Site Server");
             Run("sc.exe", "description", Service, "OpenSite site server and management point.");
             Run("sc.exe", "failure", Service, "reset=", "86400", "actions=", "restart/5000/restart/30000/restart/60000");
+        }
+        // Also on an upgrade, because newer versions use more ports
+        {
             Run("netsh.exe", "advfirewall", "firewall", "delete", "rule", $"name={Rule}");
             Must("Allowing the console port through Windows Firewall (domain and private networks)", "netsh.exe", "advfirewall", "firewall", "add", "rule", $"name={Rule}", "dir=in", "action=allow", "protocol=TCP",
-                $"localport={DataDirectory.DefaultPort}", "profile=domain,private", $"program={Target}");
+                $"localport={DataDirectory.DefaultPort},8646", "profile=domain,private", $"program={Target}");
+            Must("Allowing the network boot ports through Windows Firewall", "netsh.exe", "advfirewall", "firewall", "add", "rule", $"name={Rule}", "dir=in", "action=allow", "protocol=UDP", "localport=67,69,4011", "profile=domain,private", $"program={Target}");
         }
         var data = new DataDirectory();
         var url = $"https://localhost:{DataDirectory.DefaultPort}/";

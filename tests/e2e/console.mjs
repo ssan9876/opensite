@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { devices } from './devices.mjs'
 import { distribution } from './distribution.mjs'
+import { osd } from './osd.mjs'
 
 const { URL: url = 'https://localhost:8643', SETUP_TOKEN, DB = 'localhost;5441;opensite_test;lab-only-password', SHOTS = 'shots', CHANNEL = 'msedge', SITE_HOST = 'localhost', CONTENT } = process.env
 mkdirSync(SHOTS, { recursive: true })
@@ -54,12 +55,12 @@ await page.getByRole('row', { name: /viewer/ }).dblclick(); await dialog.getByLa
 await page.getByRole('row', { name: /^admin admin/ }).click(); assert(await ribbon.getByRole('button', { name: 'Delete' }).isDisabled(), 'own account must not be deletable')
 await tree.getByRole('button', { name: 'Security Roles' }).click(); await click('Create Role', ribbon); await fill('Name', 'Helpdesk', dialog); await dialog.getByLabel('View site settings and servers').check(); await click('Create', dialog); await page.getByRole('row', { name: /Helpdesk/ }).waitFor(); await shot('roles')
 await tree.getByRole('button', { name: 'Software Library' }).click(); await shot('library')
-await tree.getByRole('button', { name: 'Operating Systems' }).click(); await tree.getByRole('button', { name: 'Task Sequences' }).click(); await page.getByText(/Planned for phase/).waitFor()
+await tree.getByRole('button', { name: 'Operating Systems' }).click(); await tree.getByRole('button', { name: 'Driver Packages' }).click(); await page.getByText(/Planned for phase/).waitFor()
 await tree.getByRole('button', { name: 'Monitoring' }).click(); await tree.getByRole('button', { name: 'System Status' }).click()
 if (!(await tree.getByRole('button', { name: 'Audit Log' }).isVisible())) await tree.getByRole('button', { name: 'System Status' }).click()
 await tree.getByRole('button', { name: 'Audit Log' }).click(); await page.getByRole('row', { name: /Create role/ }).first().click(); await shot('audit')
 const agent = await devices({ page, tree, ribbon, dialog, fill, click, shot, work: process.env.WORK ?? SHOTS })
-try { await distribution({ page, tree, ribbon, dialog, fill, click, shot, work: process.env.WORK ?? SHOTS, agent: !!agent }); await agent?.block() } finally { agent?.stop() }
+try { await distribution({ page, tree, ribbon, dialog, fill, click, shot, work: process.env.WORK ?? SHOTS, agent: !!agent }); await osd({ page, tree, ribbon, dialog, fill, click, shot }); await agent?.block() } finally { agent?.stop() }
 
 await page.getByRole('button', { name: /admin ▾/ }).click(); await page.getByRole('menuitem', { name: 'Sign out' }).click()
 await fill('User name', 'viewer'); await fill('Password', 'temporary pass 12'); await click('Sign in')

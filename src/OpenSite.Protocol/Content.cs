@@ -275,6 +275,42 @@ public static class ContentDownload
         });
     }
 
+    /// <summary>
+    /// Downloads straight into the final files, without keeping the parts as well. Meant for large images on an empty disk.
+    /// Done holds the parts that are finished, so that another server can continue.
+    /// </summary>
+    public static async Task ToFolder(IContentSource source, string manifest, string folder, HashSet<(string, long)> done, Action<long, long> progress, CancellationToken ct)
+    {
+        byte[] data;
+        await using (var s = await source.OpenManifest(manifest, ct)) data = await Read(s, Manifest.MaxBytes, null, ct);
+        if (ChunkStore.Hash(data) != manifest) throw new InvalidDataException("The content list was damaged or altered on the way.");
+        var m = Manifest.Parse(data);
+        long have = 0, total = m.Size;
+        foreach (var f in m.Files)
+        {
+            var path = Path.Combine([folder, .. f.Path.Split('/')]);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            using var file = File.OpenHandle(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read, FileOptions.Asynchronous);
+            if (RandomAccess.GetLength(file) != f.Size) RandomAccess.SetLength(file, f.Size);
+            long at = 0;
+            var parts = f.Chunks.Select(c => { var p = (Chunk: c, At: at); at += c.Size; return p; }).ToList();
+            await System.Threading.Tasks.Parallel.ForEachAsync(parts, new ParallelOptions { MaxDegreeOfParallelism = Parallel, CancellationToken = ct }, async (p, stop) =>
+            {
+                bool skip;
+                lock (done) skip = done.Contains((f.Path, p.At));
+                if (!skip)
+                {
+                    await using var s = await source.OpenChunk(manifest, p.Chunk.Hash, stop);
+                    var part = await Read(s, p.Chunk.Size, null, stop);
+                    if (ChunkStore.Hash(part) != p.Chunk.Hash) throw new InvalidDataException("A part of the content was damaged or altered on the way.");
+                    await RandomAccess.WriteAsync(file, part, p.At, stop);
+                    lock (done) done.Add((f.Path, p.At));
+                }
+                progress(Interlocked.Add(ref have, p.Chunk.Size), total);
+            });
+        }
+    }
+
     public static (long Free, long Total)? FreeSpace(string folder)
     {
         try { var d = new DriveInfo(OperatingSystem.IsWindows() ? Path.GetPathRoot(Path.GetFullPath(folder))! : folder); return (d.AvailableFreeSpace, d.TotalSize); }
@@ -288,7 +324,7 @@ public sealed class TicketGate(Func<X509Certificate2> authority)
     readonly ConcurrentDictionary<string, ContentTicket> _good = new();
     public bool Allows(string? header, X509Certificate2? client, string manifest)
     {
-        if (header is not { Length: > 0 and < 8000 } || client is null) return false;
+        if (header is not { Length: > 0 and < 8000 }) return false;
         if (!_good.TryGetValue(header, out var t))
         {
             try { t = Trust.OpenTicket(JsonSerializer.Deserialize(Convert.FromBase64String(header), ProtocolJson.Default.SignedPolicy) ?? throw new FormatException(), authority()); }
@@ -296,7 +332,7 @@ public sealed class TicketGate(Func<X509Certificate2> authority)
             if (_good.Count > 10000) _good.Clear();
             _good[header] = t;
         }
-        return t.Expires > DateTimeOffset.UtcNow && t.Manifest == manifest && t.Key == Convert.ToHexStringLower(Trust.KeyHash(client.PublicKey));
+        return t.Expires > DateTimeOffset.UtcNow && t.Manifest == manifest && (t.Key.Length == 0 || client is not null && t.Key == Convert.ToHexStringLower(Trust.KeyHash(client.PublicKey)));
     }
     public const string Header = "X-OpenSite-Ticket";
 }

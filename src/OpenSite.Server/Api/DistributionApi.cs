@@ -8,7 +8,7 @@ using OpenSite.Protocol;
 
 namespace OpenSite.Server.Api;
 
-public sealed record DpInput(string? HostName, int Port, int? LimitMbps, int? HoursStart, int? HoursEnd, int ValidateDays, int[]? GroupIds, int[]? BoundaryGroupIds);
+public sealed record DpInput(string? HostName, int Port, int? LimitMbps, int? HoursStart, int? HoursEnd, int ValidateDays, int[]? GroupIds, int[]? BoundaryGroupIds, bool Pxe = false, int PxeDelay = 0);
 public sealed record DpInstallInput(string? Platform, string? Content, RemoteLogin? Login);
 public sealed record RemoteCheckInput(string? Platform, string? Host, RemoteLogin? Login);
 public sealed record AgentPushInput(string[]? Hosts, bool AllowReplace, RemoteLogin? Login);
@@ -72,7 +72,7 @@ public static partial class DistributionApi
     static string? LoginProblem(RemoteLogin? l) => string.IsNullOrWhiteSpace(l?.User) || l.User.Length > 256 ? "Enter a user name." : string.IsNullOrEmpty(l.Password) && string.IsNullOrWhiteSpace(l.PrivateKey) ? "Enter a password." : l.Port is < 1 or > 65535 ? "The port is not valid." : null;
 
     static string? Check(DpInput r) => r.LimitMbps is < 1 or > 100000 ? "The speed limit must be 1 to 100000 Mbit/s, or empty." : r.HoursStart is null != r.HoursEnd is null || r.HoursStart is < 0 or > 23 || r.HoursEnd is < 0 or > 23 ? "Choose both transfer hours, or neither."
-        : r.HoursStart is { } h && h == r.HoursEnd ? "The transfer hours must start and end at different times." : r.ValidateDays is < 1 or > 365 ? "Check content every 1 to 365 days." : null;
+        : r.HoursStart is { } h && h == r.HoursEnd ? "The transfer hours must start and end at different times." : r.ValidateDays is < 1 or > 365 ? "Check content every 1 to 365 days." : r.PxeDelay is < 0 or > 30 ? "The network boot delay must be 0 to 30 seconds." : null;
 
     static async Task Link(NpgsqlConnection db, NpgsqlTransaction tx, int id, DpInput r) => await db.ExecuteAsync("""
         delete from dp_group_member where dp_id = @id; delete from boundary_group_dp where dp_id = @id;
@@ -87,7 +87,7 @@ public static partial class DistributionApi
             await using var db = await data.Open();
             var free = ContentDownload.FreeSpace(library.Store.Root) ?? (0, 0);
             return await db.QueryAsync("""
-                select d.id, s.host_name as "hostName", d.port, d.built_in as "builtIn", s.platform, s.version, d.limit_mbps as "limitMbps", d.hours_start as "hoursStart", d.hours_end as "hoursEnd", d.validate_days as "validateDays", d.uid,
+                select d.id, s.host_name as "hostName", d.port, d.built_in as "builtIn", s.platform, s.version, d.limit_mbps as "limitMbps", d.hours_start as "hoursStart", d.hours_end as "hoursEnd", d.validate_days as "validateDays", d.uid, d.pxe, d.pxe_delay as "pxeDelay", d.pxe_status as "pxeStatus",
                     case when d.built_in then @free else d.free_bytes end as "freeBytes", case when d.built_in then @total else d.total_bytes end as "totalBytes", case when d.built_in then s.last_seen else d.last_seen end as "lastSeen",
                     case when d.built_in then 'Online' when i.state = 'Running' then 'Installing' when d.key_hash is null then case when i.state = 'Failed' then 'Install failed' else 'Not installed' end when d.last_seen > now() - interval '3 minutes' then 'Online' else 'Offline' end as status,
                     coalesce(p.targets, 0) as targets, coalesce(p.complete, 0) as complete, coalesce(p.failed, 0) as failed, coalesce(i.log, '') as "installLog",
@@ -118,7 +118,7 @@ public static partial class DistributionApi
                 if (await db.ExecuteScalarAsync<bool>("select exists (select 1 from distribution_point d join site_system s on s.id = d.system_id where d.built_in and lower(s.host_name) = lower(@HostName))", r, tx)) return Auth.Problem(409, "The site server already is a distribution point.");
                 var system = await db.ExecuteScalarAsync<int>("insert into site_system as s (host_name, platform, version, last_seen) values (@HostName, '', '', '-infinity') on conflict (lower(host_name)) do update set host_name = s.host_name returning id", r, tx);
                 await db.ExecuteAsync("insert into site_system_role values (@system, 'Distribution point') on conflict do nothing", new { system }, tx);
-                var id = await db.ExecuteScalarAsync<int>("insert into distribution_point (system_id, port, limit_mbps, hours_start, hours_end, validate_days) values (@system, @Port, @LimitMbps, @HoursStart, @HoursEnd, @ValidateDays) returning id", new { system, r.Port, r.LimitMbps, r.HoursStart, r.HoursEnd, r.ValidateDays }, tx);
+                var id = await db.ExecuteScalarAsync<int>("insert into distribution_point (system_id, port, limit_mbps, hours_start, hours_end, validate_days, pxe, pxe_delay) values (@system, @Port, @LimitMbps, @HoursStart, @HoursEnd, @ValidateDays, @Pxe, @PxeDelay) returning id", new { system, r.Port, r.LimitMbps, r.HoursStart, r.HoursEnd, r.ValidateDays, r.Pxe, r.PxeDelay }, tx);
                 await Link(db, tx, id, r);
                 await c.Audit(db, "Add distribution point", "Distribution point", r.HostName!, tx: tx);
                 await tx.CommitAsync();
@@ -131,7 +131,7 @@ public static partial class DistributionApi
             if (Check(r) is { } no) return Auth.Problem(400, no);
             await using var db = await data.Open();
             await using var tx = await db.BeginTransactionAsync();
-            if (await db.ExecuteScalarAsync<string?>("update distribution_point d set limit_mbps = @LimitMbps, hours_start = @HoursStart, hours_end = @HoursEnd, validate_days = @ValidateDays from site_system s where s.id = d.system_id and d.id = @id returning s.host_name", new { id, r.LimitMbps, r.HoursStart, r.HoursEnd, r.ValidateDays }, tx) is not { } name) return Auth.Problem(404, "The distribution point no longer exists.");
+            if (await db.ExecuteScalarAsync<string?>("update distribution_point d set limit_mbps = @LimitMbps, hours_start = @HoursStart, hours_end = @HoursEnd, validate_days = @ValidateDays, pxe = @Pxe, pxe_delay = @PxeDelay from site_system s where s.id = d.system_id and d.id = @id returning s.host_name", new { id, r.LimitMbps, r.HoursStart, r.HoursEnd, r.ValidateDays, r.Pxe, r.PxeDelay }, tx) is not { } name) return Auth.Problem(404, "The distribution point no longer exists.");
             await Link(db, tx, id, r);
             await c.Audit(db, "Change distribution point", "Distribution point", name, tx: tx);
             await tx.CommitAsync();

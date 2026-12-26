@@ -18,13 +18,16 @@ try
     {
         case "run":
         {
+            // As a service it may still have to finish a task sequence, which enrols this computer on the way
+            if (!Environment.UserInteractive) { ServiceBase.Run(new AgentService(InstallCenter)); return 0; }
             if (AgentState.Load() is not { } state) { Console.Error.WriteLine("This computer is not enrolled. Use the install command from the console."); return 1; }
-            if (!Environment.UserInteractive) { ServiceBase.Run(new AgentService(state)); return 0; }
             using var stop = new CancellationTokenSource();
             Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
             await AgentLoop.Run(state, stop.Token);
             return 0;
         }
+        case "osd": return await OsdHost.InWindowsPe();
+        case "osd-register": return Register();
         case "enroll": await Enroll(); return 0;
         case "install": return await Install();
         case "uninstall": return Uninstall();
@@ -138,6 +141,24 @@ async Task<int> Install()
     return 0;
 }
 
+// Called by Windows Setup. Uses Windows directly instead of sc.exe, because it also has to work where that is missing.
+int Register()
+{
+    var manager = Native.OpenSCManager(0, 0, 2);
+    if (manager == 0) throw new Win32Exception();
+    var service = Native.CreateService(manager, Service, "OpenSite Agent", 0x10000, 0x10, 2, 1, $"\"{target}\" run", 0, 0, 0, 0, 0);
+    var error = System.Runtime.InteropServices.Marshal.GetLastPInvokeError();
+    if (service != 0) Native.CloseServiceHandle(service);
+    Native.CloseServiceHandle(manager);
+    if (service == 0 && error != 1073) throw new Win32Exception(error); // 1073: it is there already
+    if (File.Exists(Path.Combine(Environment.SystemDirectory, "sc.exe")))
+    {
+        Sc("description", Service, "Connects this computer to its OpenSite site server.");
+        Sc("failure", Service, "reset=", "86400", "actions=", "restart/10000/restart/60000/restart/300000");
+    }
+    return 0;
+}
+
 static async Task<bool> StillKnown(AgentState state)
 {
     // A deleted device must enrol again. Any other problem, such as no network, keeps the enrolment.
@@ -165,13 +186,19 @@ int Uninstall()
 
 sealed class AgentService : ServiceBase
 {
-    readonly AgentState _state;
+    readonly Action _installCenter;
     readonly CancellationTokenSource _stop = new();
     Task _work = Task.CompletedTask;
-    public AgentService(AgentState state) { _state = state; ServiceName = "OpenSiteAgent"; CanShutdown = true; }
+    public AgentService(Action installCenter) { _installCenter = installCenter; ServiceName = "OpenSiteAgent"; CanShutdown = true; }
     protected override void OnStart(string[] args) => _work = Task.Run(async () =>
     {
-        try { await AgentLoop.Run(_state, _stop.Token); }
+        try
+        {
+            if (OsdHost.Waiting && !await OsdHost.Resume(_installCenter, _stop.Token)) return; // restarting
+            if (AgentState.Load() is { } state) await AgentLoop.Run(state, _stop.Token);
+            else { Log.Write("This computer is not enrolled. Use the install command from the console."); _ = Task.Run(Stop); }
+        }
+        catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
         catch (Exception e) { Log.Write("The agent stopped unexpectedly: " + e); Environment.Exit(1); } // lets Windows restart the service
     });
     protected override void OnStop() { _stop.Cancel(); _work.Wait(TimeSpan.FromSeconds(20)); }

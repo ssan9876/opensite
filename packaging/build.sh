@@ -18,6 +18,21 @@ for a in win-x64 win-arm64 linux-x64 linux-arm64; do
   case $a in win-*) x=.exe ;; *) x= ;; esac
   mv "artifacts/dp-$a/opensite-dp$x" "src/OpenSite.Server/agent/opensite-dp-$a$x"; rm -rf "artifacts/dp-$a"
 done
+# Open source programs for starting computers from the network, unchanged and signed by their makers (see docs/THIRD-PARTY.md)
+D=artifacts/download; mkdir -p $D
+fetch() { # url sha256
+  local f=$D/${2:0:16}-${1##*/}
+  echo "$2 *$f" | sha256sum -c --status 2>/dev/null || { curl -fsSL -o "$f" "$1"; echo "$2 *$f" | sha256sum -c --quiet; }
+  FILE=$f
+}
+fetch https://github.com/ipxe/ipxe/releases/download/v2.0.0/ipxeboot.tar.gz 01a526d4cc791fc30362259c609d6c506cc64a7bdff51b9a5eb788354e17eee1
+tar -xzf "$FILE" -C $D ipxeboot/x86_64-sb/ipxe.efi
+mv $D/ipxeboot/x86_64-sb/ipxe.efi src/OpenSite.Server/agent/; rm -rf $D/ipxeboot
+# The shim in that archive has only Microsoft's 2011 signature. This one also has the 2023 signature, which newer PCs may insist on.
+fetch https://github.com/ipxe/shim/releases/download/ipxe-16.1/ipxe-shimx64.efi 5eecca2780bd49c900565e124516a1bd666ec5e012825f34991b6ba1ef2fa6cf
+cp "$FILE" src/OpenSite.Server/agent/ipxe-shim.efi
+fetch https://github.com/ipxe/wimboot/releases/download/v2.9.0/wimboot 5f067ccdc4d084d5bf77b6c853bd0f8402dfc2b4cd1b103d358993ae97fae8e3
+cp "$FILE" src/OpenSite.Server/agent/wimboot
 for r in "${R[@]}"; do
   rm -rf "artifacts/$r"
   dotnet publish src/OpenSite.Server -c Release -r "$r" -o "artifacts/$r" --nologo -v q

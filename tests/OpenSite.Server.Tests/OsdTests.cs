@@ -1,0 +1,411 @@
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Http.Json;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Xml.Linq;
+using Dapper;
+using Microsoft.Extensions.Logging.Abstractions;
+using OpenSite.Agent;
+using OpenSite.Boot;
+using OpenSite.Protocol;
+using Xunit;
+
+namespace OpenSite.Server.Tests;
+
+/// <summary>The rules by which a computer goes through a sequence, with steps that only pretend.</summary>
+public sealed class RunnerTests
+{
+    readonly List<string> _ran = [];
+    readonly Dictionary<string, Func<StepEnd>> _acts = [];
+    string _disk = "";
+
+    static OsdStep S(string id, string type = StepTypes.Command, bool go = false, OsdCondition? when = null, bool off = false, Dictionary<string, string>? settings = null, params OsdStep[] children) => new(id, type, id, off, go, when, settings, children);
+    static OsdStep G(string id, bool go, OsdCondition? when, params OsdStep[] children) => S(id, StepTypes.Group, go, when, children: children);
+    static OsdState State(params OsdStep[] steps) => new(new("site", 1, [], []), null, new(Guid.Empty, "n", "Test", null, steps, [], [new(7, "Seven", "", "", "", [], [], []), new(8, "Eight", "", "", "", [], [], [])], []), "secret", []);
+
+    /// <summary>A new runner reads what the last one wrote, as after a restart.</summary>
+    OsdRunner Runner(OsdState? s = null) => new(s ?? JsonSerializer.Deserialize(_disk, OsdJson.Default.OsdState)!, (step, _) =>
+    {
+        _ran.Add(step.Get("apps") is { Length: > 0 } a ? step.Id + a : step.Id);
+        return Task.FromResult(_acts.TryGetValue(step.Id, out var f) ? f() : StepEnd.Done);
+    }, (r, _) => Task.FromResult(r.Path == "there"), x => _disk = JsonSerializer.Serialize(x, OsdJson.Default.OsdState), (_, _) => { }, _ => { });
+    static StepEnd Fail() => throw new StepException("no");
+    string Ran => string.Join(" ", _ran);
+
+    [Fact]
+    public async Task Failure_stops_unless_the_step_or_a_group_continues()
+    {
+        _acts["b"] = _acts["d"] = _acts["f"] = Fail;
+        var r = Runner(State(S("a"), S("b", go: true), G("g", true, null, S("c"), G("inner", false, null, S("d"), S("x")), S("y")), S("e"), S("f"), S("z")));
+        Assert.Equal(RunEnd.Failed, await r.Run(default));
+        Assert.Equal("a b c d e f", Ran);
+        Assert.Equal("f: no", r.Error);
+    }
+
+    [Fact]
+    public async Task Conditions_and_switched_off_steps()
+    {
+        static OsdCondition V(string test, string? value) => new("variable", Variable: "Model", Test: test, Value: value);
+        var state = State(S("a", when: V("equals", "%Other%")), S("b", when: new("none", [V("equals", "x1")])), G("g", false, V("missing", null), S("c")), S("d", off: true), G("h", false, null, S("e", when: new("all", [V("exists", null), new("rule", Rule: new("file", "there", null, "exists", null, false))]))),
+            S("f", when: new("any", [new("variable", Variable: "Ver", Test: "version", Value: "10.2"), V("not-equals", "X1")])), S("i", when: new("variable", Variable: "Ver", Test: "version", Value: "9.9.9")));
+        var r = Runner(state with { Variables = new() { ["model"] = "X1", ["other"] = "x1", ["Ver"] = "10.1" } });
+        Assert.Equal(RunEnd.Succeeded, await r.Run(default));
+        Assert.Equal("a e i", Ran);
+        Assert.Equal("X1-%Unknown%", r.Expand("%MODEL%-%Unknown%"));
+    }
+
+    [Fact]
+    public async Task Restarts_go_on_with_the_right_step()
+    {
+        var setups = 0;
+        _acts["setup"] = () => ++setups == 1 ? StepEnd.Repeat : StepEnd.Done;
+        _acts["apps"] = () => StepEnd.Restart;
+        Assert.Equal(RunEnd.Restart, await Runner(State(S("setup"), S("apps", StepTypes.App, settings: new() { ["apps"] = "7,8" }), S("last"))).Run(default));
+        Assert.Equal(RunEnd.Restart, await Runner().Run(default));
+        Assert.Equal(RunEnd.Restart, await Runner().Run(default));
+        Assert.Equal(RunEnd.Succeeded, await Runner().Run(default));
+        Assert.Equal("setup setup apps7 apps8 last", Ran);
+    }
+
+    [Fact]
+    public async Task An_unexpected_restart_counts_as_a_failure_and_never_repeats_the_step()
+    {
+        using var power = new CancellationTokenSource();
+        _acts["wipe"] = () => { power.Cancel(); throw new OperationCanceledException(); };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Runner(State(S("wipe"), S("next"))).Run(power.Token));
+        var again = Runner();
+        Assert.Equal(RunEnd.Failed, await again.Run(default));
+        Assert.Contains("unexpectedly", again.Error);
+        Assert.Equal("wipe", Ran);
+    }
+
+    [Theory, InlineData("PC-5CD1234XYZ-LONGER", "PC-5CD1234XYZ-L"), InlineData("12345", "PC-12345"), InlineData("  ü ", "PC"), InlineData("ab_c d-", "ABCD")]
+    public void Computer_names_become_valid(string wanted, string name) => Assert.Equal(name, Unattend.Name(wanted));
+
+    [Fact]
+    public void Setup_answers_are_escaped_and_carry_the_agent_command()
+    {
+        XNamespace u = "urn:schemas-microsoft-com:unattend";
+        var x = XDocument.Load(new MemoryStream(Unattend.Build(new("PC1", "pw", null, "A & B <x>", null, "UTC", "de-DE", null, "x64"))));
+        Assert.Equal("A & B <x>", x.Descendants(u + "RegisteredOwner").Single().Value);
+        Assert.Equal("cmd.exe /d /c \"\"%SystemDrive%\\Program Files\\OpenSite Agent\\opensite-agent.exe\" osd-register\"", x.Descendants(u + "Path").Single().Value);
+        Assert.Empty(x.Descendants(u + "ProductKey"));
+        Assert.Equal("pwAdministratorPassword", Encoding.Unicode.GetString(Convert.FromBase64String(x.Descendants(u + "Value").Single().Value)));
+        Assert.All(x.Descendants(u + "component"), c => Assert.Equal("amd64", c.Attribute("processorArchitecture")!.Value));
+    }
+}
+
+/// <summary>Network boot over real sockets on the loopback address.</summary>
+public sealed class BootTests : IDisposable
+{
+    readonly string _dir = Path.Combine(Path.GetTempPath(), "opensite-boot-" + Guid.NewGuid().ToString("N"));
+    public void Dispose() { if (Directory.Exists(_dir)) Directory.Delete(_dir, true); }
+
+    sealed class Site(ChunkStore store) : IBootSite
+    {
+        public ConcurrentQueue<PxeQuestion> Asked { get; } = [];
+        public Task<PxeAnswer?> Ask(PxeQuestion q, CancellationToken ct) { Asked.Enqueue(q); return Task.FromResult(q.Mac == "52:54:00:12:34:56" ? new PxeAnswer(5, true, "Win\n${evil}") : null); }
+        public byte[]? ReadFile(string name) => name == BootService.Agent ? [1, 2, 3] : Enumerable.Range(0, 3000).Select(i => (byte)i).ToArray();
+        public ChunkStore Store => store;
+        public Task<string[]> SiteAddresses(IPAddress local, CancellationToken ct) => Task.FromResult(new[] { "192.0.2.1" });
+    }
+
+    static byte[] Discover(byte lastMac, byte arch, Guid id)
+    {
+        var b = new byte[240];
+        (b[0], b[1], b[2], b[4]) = (1, 1, 6, 0x77);
+        new byte[] { 0x52, 0x54, 0, 0x12, 0x34, lastMac }.CopyTo(b, 28);
+        BinaryPrimitives.WriteUInt32BigEndian(b.AsSpan(236), 0x63825363);
+        return [.. b, 53, 1, 1, 60, 9, .. "PXEClient"u8, 93, 2, 0, arch, 97, 17, 0, .. id.ToByteArray(), 255];
+    }
+    static int FreeUdp() { using var u = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)); return ((IPEndPoint)u.Client.LocalEndPoint!).Port; }
+    static async Task<byte[]?> Answer(UdpClient u, int ms = 3000) { using var t = new CancellationTokenSource(ms); try { return (await u.ReceiveAsync(t.Token)).Buffer; } catch (OperationCanceledException) { return null; } }
+
+    [Fact]
+    public async Task A_computer_gets_from_dhcp_to_the_image()
+    {
+        var store = new ChunkStore(Path.Combine(_dir, "store"));
+        var data = RandomNumberGenerator.GetBytes(100_000);
+        var parts = new List<ChunkRef>();
+        foreach (var p in data.Chunk(40_000)) { var hash = ChunkStore.Hash(p); await store.Write(hash, p); parts.Add(new(hash, p.Length)); }
+        var list = new Manifest([new("image.wim", data.Length, [.. parts])]).ToBytes();
+        var manifest = ChunkStore.Hash(list);
+        await store.Write(manifest, list);
+        var ports = new BootPorts(FreeUdp(), FreeUdp(), FreeUdp(), FreeUdp(), true);
+        var site = new Site(store);
+        var boot = new BootService(site, NullLogger.Instance, ports);
+        using var stop = new CancellationTokenSource();
+        var run = boot.Run(stop.Token);
+        boot.Apply(new(0, [new(5, manifest, 1)], [], new("site", 8643, [9], [])));
+        for (var i = 0; i < 100 && boot.Status?.StartsWith("Ready") != true; i++) await Task.Delay(50);
+        Assert.StartsWith("Ready", boot.Status);
+
+        using var u = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var dhcp = new IPEndPoint(IPAddress.Loopback, ports.Dhcp);
+        var id = Guid.NewGuid();
+        await u.SendAsync(Discover(0x56, 7, id), dhcp);
+        var offer = await Answer(u);
+        Assert.NotNull(offer);
+        Assert.Equal(0x77, offer[4]);
+        Assert.Equal([0, 0, 0, 0, 127, 0, 0, 1], offer[16..24]); // gives no address, only the server to boot from
+        Assert.StartsWith(BootService.Shim + "\0", Encoding.ASCII.GetString(offer, 108, 128));
+        Assert.Contains(id.ToString().ToUpperInvariant(), site.Asked.First().Ids);
+        await u.SendAsync(Discover(0x57, 7, id), dhcp); // another computer
+        Assert.Null(await Answer(u, 700));
+        await u.SendAsync(Discover(0x56, 0, id), dhcp); // legacy BIOS
+        await u.SendAsync(new byte[] { 1, 1, 6 }, dhcp);
+        Assert.Null(await Answer(u, 700));
+
+        async Task<byte[]> Tftp(string file)
+        {
+            using var t = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            await t.SendAsync((byte[])[0, 1, .. Encoding.ASCII.GetBytes($"{file}\0octet\0blksize\01000\0tsize\00\0")], new IPEndPoint(IPAddress.Loopback, ports.Tftp));
+            var all = new List<byte>();
+            while (true)
+            {
+                using var limit = new CancellationTokenSource(5000);
+                var r = await t.ReceiveAsync(limit.Token);
+                if (r.Buffer[1] == 5) return [];
+                await t.SendAsync((byte[])[0, 4, r.Buffer[1] == 6 ? (byte)0 : r.Buffer[2], r.Buffer[1] == 6 ? (byte)0 : r.Buffer[3]], r.RemoteEndPoint);
+                if (r.Buffer[1] == 6) continue;
+                all.AddRange(r.Buffer[4..]);
+                if (r.Buffer.Length < 1004) return [.. all];
+            }
+        }
+        Assert.Equal(site.ReadFile("x"), await Tftp(BootService.Shim)); // three full blocks and an empty one
+        Assert.Empty(await Tftp("../../etc/passwd"));
+        Assert.Contains($"http://127.0.0.1:{ports.Http}/boot/script", Encoding.ASCII.GetString(await Tftp("autoexec.ipxe")));
+
+        using var http = new HttpClient { BaseAddress = new($"http://127.0.0.1:{ports.Http}") };
+        var script = await http.GetStringAsync($"/boot/script?mac=52-54-00-12-34-56&id={id}");
+        Assert.Contains("/boot/image/5/boot.wim", script);
+        Assert.DoesNotContain("${evil}", script);
+        Assert.DoesNotContain("wimboot", await http.GetStringAsync("/boot/script?mac=52-54-00-12-34-57"));
+        Assert.Equal(data, await http.GetByteArrayAsync("/boot/image/5/boot.wim"));
+        Assert.Equal(["192.0.2.1"], (await http.GetFromJsonAsync("/boot/opensite.json", ProtocolJson.Default.BootConfig))!.Addresses);
+        foreach (var bad in new[] { "/boot/image/6/boot.wim", "/boot/../x", "/", "/boot/image/boot.wim" }) Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync(bad)).StatusCode);
+        boot.Apply(null);
+        for (var i = 0; i < 100 && boot.Status is not null; i++) await Task.Delay(50);
+        Assert.Null(boot.Status);
+        stop.Cancel();
+        await run;
+    }
+}
+
+public sealed class OsdTests(SiteFixture site) : IClassFixture<SiteFixture>
+{
+    static Task<JsonElement> Json(HttpResponseMessage r) => ContentTests.Json(r);
+    static async Task<string> Refused(HttpResponseMessage r, HttpStatusCode code = HttpStatusCode.BadRequest) { var t = await r.Content.ReadAsStringAsync(); Assert.True(code == r.StatusCode, $"{r.StatusCode}: {t}"); return JsonDocument.Parse(t).RootElement.GetProperty("error").GetString()!; }
+    static async Task<int> Id(Task<HttpResponseMessage> r) => (await Json(await r)).GetProperty("id").GetInt32();
+
+    /// <summary>A file with a real header and description, but no Windows in it.</summary>
+    static byte[] FakeWim(int filler, params string[] names)
+    {
+        var xml = Encoding.Unicode.GetBytes("\uFEFF<WIM>" + string.Concat(names.Select((n, i) => $"<IMAGE INDEX=\"{i + 1}\"><NAME>{n}</NAME><TOTALBYTES>1000</TOTALBYTES><WINDOWS><ARCH>9</ARCH><EDITIONID>Enterprise</EDITIONID><VERSION><MAJOR>10</MAJOR><MINOR>0</MINOR><BUILD>26100</BUILD><SPBUILD>1</SPBUILD></VERSION><LANGUAGES><LANGUAGE>en-US</LANGUAGE></LANGUAGES></WINDOWS></IMAGE>")) + "</WIM>");
+        var b = new byte[208 + filler + xml.Length];
+        "MSWIM\0\0\0"u8.CopyTo(b);
+        BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(40), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(42), 1);
+        BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(72), xml.Length);
+        BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(80), 208 + filler);
+        new Random(filler).NextBytes(b.AsSpan(208, filler));
+        xml.CopyTo(b, 208 + filler);
+        return b;
+    }
+
+    async Task<int> Image(HttpClient admin, string kind, string name, params string[] editions)
+    {
+        var path = Path.Combine(site.Root, "content", "source", name + ".wim");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path, FakeWim(300_000 + name.Length, editions));
+        await using var db = await site.Sql();
+        var id = await Id(admin.PostAsJsonAsync("/api/images/" + kind, new { name, source = path, dpIds = new[] { await db.ExecuteScalarAsync<int>("select id from distribution_point where built_in") } }));
+        for (var i = 0; i < 150; i++, await Task.Delay(200)) if (await db.ExecuteScalarAsync<bool>("select exists (select 1 from package_status s join package p on p.id = s.package_id where p.image_id = @id and s.state = 'Complete')", new { id })) return id;
+        throw new Exception("The image was not read.");
+    }
+
+    static object Step(string id, string type, Dictionary<string, string>? settings = null, object[]? children = null, bool disabled = false) => new { id, type, name = id, settings, children, disabled };
+    static object[] Steps(int image) => [Step("disk", "partition-disk"), Step("os", "apply-image", new() { ["image"] = image.ToString(), ["index"] = "1" }), Step("win", "windows-settings", new() { ["computerName"] = "PC-%SerialNumber%" }), Step("agent", "setup-agent")];
+    static readonly Dictionary<string, string> Password = new() { ["win/adminPassword"] = "lab password 1" };
+
+    async Task<int> Collection(HttpClient admin, string name, params int[] devices)
+    {
+        await using var db = await site.Sql();
+        return await Id(admin.PostAsJsonAsync("/api/collections", new { name, limitingId = await db.ExecuteScalarAsync<int>("select id from collection where built_in and not unknown"), rules = devices.Select(d => new { kind = "direct", deviceId = d }) }));
+    }
+
+    SiteClient Pe(string? secret = null) => secret is null ? new("localhost", site.Port, new Pki(site.Data).CaPublic) : SiteClient.ForRun("localhost", site.Port, new Pki(site.Data).CaPublic, secret, null);
+    static OsdIdentity Pc(string mac, string? hardware = null) => new(hardware ?? Guid.NewGuid().ToString().ToUpperInvariant(), [mac], "MINWINPC", "SN1", "Contoso", "M1", "x64", ["10.0.0.9"]);
+    static async Task<string> Says(HttpStatusCode code, Func<Task> work) { var e = await Assert.ThrowsAsync<SiteException>(work); Assert.Equal(code, e.Status); return e.Message; }
+
+    [Fact]
+    public async Task From_import_to_an_enrolled_device()
+    {
+        using var admin = await site.SignIn();
+        var boot = await Image(admin, "boot", "PE", "Windows PE");
+        var os = await Image(admin, "os", "Win11", "Pro", "Enterprise");
+        var row = (await admin.GetFromJsonAsync<JsonElement>("/api/images/os")).EnumerateArray().Single(i => i.GetProperty("id").GetInt32() == os);
+        Assert.Equal("Enterprise", row.GetProperty("editions")[1].GetProperty("name").GetString());
+        Assert.DoesNotContain("Win11", (await admin.GetStringAsync("/api/packages")));
+
+        var sequence = await Id(admin.PostAsJsonAsync("/api/task-sequences", new { name = "Lab Windows", bootImageId = boot, steps = Steps(os), secrets = Password }));
+        var text = await admin.GetStringAsync($"/api/task-sequences/{sequence}");
+        Assert.Contains("win/adminPassword", text);
+        Assert.DoesNotContain("lab password", text);
+        // Saved again without the password: it is kept
+        await Json(await admin.PutAsJsonAsync($"/api/task-sequences/{sequence}", new { name = "Lab Windows", bootImageId = boot, steps = Steps(os) }));
+        Assert.Contains("task sequence uses", await Refused(await admin.DeleteAsync($"/api/images/os/{os}"), HttpStatusCode.Conflict));
+
+        var device = await Id(admin.PostAsJsonAsync("/api/devices/import", new { name = "lab-pc1", mac = "02-00-00-00-00-01" }));
+        Assert.Contains("already knows", await Refused(await admin.PostAsJsonAsync("/api/devices/import", new { name = "other", mac = "020000000001" }), HttpStatusCode.Conflict));
+        var collection = await Collection(admin, "Rebuild", device);
+        var body = new { sequenceId = sequence, collectionId = collection, required = true };
+        Assert.Contains("erase 1 computers", await Refused(await admin.PostAsJsonAsync("/api/osd-deployments", body), HttpStatusCode.Conflict));
+        await Refused(await admin.PostAsJsonAsync("/api/osd-deployments", new { body.sequenceId, body.collectionId, body.required, confirmDevices = 2 }), HttpStatusCode.Conflict);
+        var deployment = await Id(admin.PostAsJsonAsync("/api/osd-deployments", new { body.sequenceId, body.collectionId, body.required, confirmDevices = 1 }));
+
+        var me = Pc("02:00:00:00:00:01");
+        using var pe = Pe();
+        var offers = await pe.Offers(new(me, null));
+        Assert.Equal("LAB-PC1", offers.Computer);
+        Assert.True(Assert.Single(offers.Items).Required);
+        Assert.Empty((await pe.Offers(new(Pc("02:00:00:00:00:02"), null))).Items);
+
+        // A protected collection wins over every deployment
+        var safe = await Collection(admin, "Servers", device);
+        await Json(await admin.PutAsJsonAsync($"/api/collections/{safe}/protected", new { @protected = true }));
+        Assert.Empty((await pe.Offers(new(me, null))).Items);
+        Assert.Contains("no longer offered", await Says(HttpStatusCode.BadRequest, () => pe.StartRun(new(me, null, deployment, new string('n', 32)))));
+        await Json(await admin.PutAsJsonAsync($"/api/collections/{safe}/protected", new { @protected = false }));
+
+        // The image is out of this computer's reach: refused while the disk is still intact, and offered again afterwards
+        await using (var db = await site.Sql())
+        {
+            await db.ExecuteAsync("create temp table keep as select * from boundary_group_dp; delete from boundary_group_dp");
+            Assert.Contains("Win11. Check the distribution", await Says(HttpStatusCode.BadRequest, () => pe.StartRun(new(me, null, deployment, new string('n', 32)))));
+            Assert.Equal(0, await db.ExecuteScalarAsync<int>("select count(*)::int from osd_run"));
+            await db.ExecuteAsync("insert into boundary_group_dp select * from keep");
+        }
+
+        var nonce = Guid.NewGuid().ToString("N");
+        var start = await pe.StartRun(new(me, null, deployment, nonce));
+        using var ca = new Pki(site.Data).CaPublic;
+        Assert.ThrowsAny<Exception>(() => Trust.OpenJob(start.Job, ca, "another nonce"));
+        var job = Trust.OpenJob(start.Job, ca, nonce);
+        Assert.Equal("LAB-PC1", job.ComputerName);
+        Assert.DoesNotContain("lab password", JsonSerializer.Serialize(job));
+        Assert.Empty((await pe.Offers(new(me, null))).Items); // it is running
+
+        using var run = Pe(start.Secret);
+        Assert.Equal("lab password 1", await run.Secret("win", "adminPassword"));
+        await Says(HttpStatusCode.NotFound, () => run.Secret("win", "productKey"));
+        await Says(HttpStatusCode.Unauthorized, () => pe.Secret("win", "adminPassword"));
+
+        // Downloads the image with nothing but the ticket
+        var image = Assert.Single(job.Images);
+        var access = await run.Locate(image.Manifest);
+        using (var from = SiteClient.ForContent(access.Locations[0], ca, null, access.Ticket))
+            await ContentDownload.ToFolder(from, image.Manifest, Path.Combine(site.Root, "applied"), [], (_, _) => { }, default);
+        Assert.Equal(File.ReadAllBytes(Path.Combine(site.Root, "content", "source", "Win11.wim")), File.ReadAllBytes(Path.Combine(site.Root, "applied", image.File)));
+        var other = (await admin.GetFromJsonAsync<JsonElement>("/api/images/boot")).EnumerateArray().First(); // the ticket is for one manifest
+        using (var wrong = SiteClient.ForContent(access.Locations[0], ca, null, access.Ticket with { Signature = new byte[64] })) await Assert.ThrowsAsync<SiteException>(() => wrong.OpenManifest(image.Manifest, default));
+        await Says(HttpStatusCode.NotFound, () => run.Locate(new string('a', 64)));
+
+        await run.Progress(new("Running", 2, 4, "os: Applying", 40, "line one\n"));
+        await run.Progress(new("Running", 4, 4, "agent", null, "line two\n"));
+        var runs = (await admin.GetFromJsonAsync<JsonElement>("/api/osd-runs")).EnumerateArray().Single(r => r.GetProperty("deviceId").GetInt32() == device);
+        Assert.Contains("line one\\nline two", await admin.GetStringAsync($"/api/osd-runs/{runs.GetProperty("id").GetString()}/log"));
+
+        // Enrols as the same device, whatever name and hardware the new Windows reports
+        using (var agent = await FakeDevice.Enroll(site, await run.EnrollToken(), "PC-SN1", me.HardwareId))
+        {
+            await using var db = await site.Sql();
+            Assert.Equal(device, await db.ExecuteScalarAsync<int>("select id from device where uid = @DeviceId", new { agent.Enrolled.DeviceId }));
+        }
+        await run.Progress(new("Succeeded", 4, 4, "Finished", null, ""));
+        await Says(HttpStatusCode.Unauthorized, () => run.Secret("win", "adminPassword")); // the secret died with the run
+        Assert.Empty((await pe.Offers(new(me, null))).Items);                                // and is not erased twice
+        var seen = (await admin.GetFromJsonAsync<JsonElement>($"/api/deployments/{deployment}/devices")).EnumerateArray().Single();
+        Assert.Equal("Succeeded", seen.GetProperty("state").GetString());
+        await Json(await admin.PostAsync($"/api/devices/{device}/allow-osd", null));
+        Assert.Single((await pe.Offers(new(me, null))).Items);
+    }
+
+    [Fact]
+    public async Task Unknown_computers_only_when_allowed_and_never_required()
+    {
+        using var admin = await site.SignIn();
+        var boot = await Image(admin, "boot", "PE unknown", "Windows PE");
+        var os = await Image(admin, "os", "Win unknown", "Pro");
+        var sequence = await Id(admin.PostAsJsonAsync("/api/task-sequences", new { name = "For unknown", bootImageId = boot, steps = Steps(os), secrets = Password }));
+        await using var db = await site.Sql();
+        var unknown = await db.ExecuteScalarAsync<int>("select id from collection where unknown");
+        Assert.Contains("any computer", await Refused(await admin.PostAsJsonAsync("/api/osd-deployments", new { sequenceId = sequence, collectionId = unknown, required = true, confirmDevices = 0 })));
+        var deployment = await Id(admin.PostAsJsonAsync("/api/osd-deployments", new { sequenceId = sequence, collectionId = unknown, required = false }));
+        using var pe = Pe();
+        var me = Pc("02:00:00:00:00:11");
+        Assert.Empty((await pe.Offers(new(me, null))).Items);
+        await Refused(await admin.PutAsJsonAsync("/api/osd-settings", new { unknownComputers = true, password = "short", maxRequired = 25, runHours = 12 }));
+        await Json(await admin.PutAsJsonAsync("/api/osd-settings", new { unknownComputers = true, password = "boot password", maxRequired = 25, runHours = 12 }));
+        try
+        {
+            Assert.True((await pe.Offers(new(me, null))).PasswordNeeded);
+            await Says(HttpStatusCode.BadRequest, () => pe.Offers(new(me, "wrong password")));
+            await Says(HttpStatusCode.BadRequest, () => pe.StartRun(new(me, null, deployment, new string('n', 32))));
+            Assert.Equal(deployment, Assert.Single((await pe.Offers(new(me, "boot password"))).Items).Deployment);
+            await pe.StartRun(new(me, "boot password", deployment, new string('n', 32)));
+            var device = await db.QuerySingleAsync<(int Id, string Name)>("select id, name from device where hardware_id = @HardwareId", new { me.HardwareId });
+            Assert.Equal("MINWINPC", device.Name);
+            Assert.Contains("MINWINPC", await admin.GetStringAsync($"/api/deployments/{deployment}/devices"));
+            Assert.Empty((await pe.Offers(new(me, "boot password"))).Items); // known from now on
+            // A run that nobody hears from again ends by itself
+            await db.ExecuteAsync("update osd_run set expires_at = now() - interval '1 minute' where device_id = @Id", new { device.Id });
+            await OsdService.Expire(db);
+            Assert.Equal("Failed", await db.ExecuteScalarAsync<string>("select state from osd_run where device_id = @Id", new { device.Id }));
+        }
+        finally { await admin.PutAsJsonAsync("/api/osd-settings", new { unknownComputers = false, password = "", maxRequired = 25, runHours = 12 }); }
+    }
+
+    [Fact]
+    public async Task Sequences_that_cannot_work_are_refused()
+    {
+        using var admin = await site.SignIn();
+        var boot = await Image(admin, "boot", "PE rules", "Windows PE");
+        var os = await Image(admin, "os", "Win rules", "Pro");
+        async Task<string> No(object[] steps, Dictionary<string, string>? secrets = null) => await Refused(await admin.PostAsJsonAsync("/api/task-sequences", new { name = "Bad", bootImageId = boot, steps, secrets = secrets ?? Password }));
+        var good = Steps(os);
+        Assert.Contains("exactly one", await No([]));
+        Assert.Contains("sign in", await No(good, []));
+        Assert.Contains("must come before Apply", await No([good[1], good[0], good[2], good[3]]));
+        Assert.Contains("before Setup", await No([good[0], good[1], good[3], good[2]]));
+        Assert.Contains("after Setup", await No([good[0], good[1], good[2], Step("r", "restart"), good[3]]));
+        Assert.Contains("exactly one", await No([Step("g", "group", children: good, disabled: true)]));
+        Assert.Contains("same ID", await No([.. good, Step("disk", "restart")]));
+        Assert.Contains("sent separately", await No([.. good, Step("j", "join-domain", new() { ["domain"] = "a.b", ["user"] = "u", ["password"] = "secret" })]));
+        Assert.Contains("no longer exists", await No([.. good, Step("app", "install-application", new() { ["apps"] = "99999" })]));
+        Assert.Contains("edition", await No([good[0], Step("os", "apply-image", new() { ["image"] = os.ToString(), ["index"] = "4" }), good[2], good[3]]));
+        Assert.Contains("product key", await No(good, new(Password) { ["win/productKey"] = "nope" }));
+        Assert.Contains("set by the task sequence", await No([.. good, Step("v", "set-variable", new() { ["variable"] = "OSDrive", ["value"] = "C:" })]));
+        Assert.Contains("x64", await Refused(await admin.PostAsJsonAsync("/api/images/boot", new { name = "bad index", source = Path.Combine(site.Root, "content", "source", "PE rules.wim"), bootIndex = 3 })));
+        File.WriteAllText(Path.Combine(site.Root, "content", "source", "text.wim"), "hello");
+        Assert.Contains("not a Windows image", await Refused(await admin.PostAsJsonAsync("/api/images/os", new { name = "text", source = Path.Combine(site.Root, "content", "source", "text.wim") })));
+    }
+
+    [Fact]
+    public async Task A_large_required_deployment_is_refused()
+    {
+        using var admin = await site.SignIn();
+        var boot = await Image(admin, "boot", "PE limit", "Windows PE");
+        var os = await Image(admin, "os", "Win limit", "Pro");
+        var sequence = await Id(admin.PostAsJsonAsync("/api/task-sequences", new { name = "Limit", bootImageId = boot, steps = Steps(os), secrets = Password }));
+        var ids = new List<int>();
+        for (var i = 0; i < 26; i++) ids.Add(await Id(admin.PostAsJsonAsync("/api/devices/import", new { name = "bulk-" + i, mac = $"0200000001{i:X2}" })));
+        var collection = await Collection(admin, "Too many", [.. ids]);
+        Assert.Contains("at most 25", await Refused(await admin.PostAsJsonAsync("/api/osd-deployments", new { sequenceId = sequence, collectionId = collection, required = true, confirmDevices = 26 })));
+        await Json(await admin.PostAsJsonAsync("/api/osd-deployments", new { sequenceId = sequence, collectionId = collection, required = false }));
+    }
+}

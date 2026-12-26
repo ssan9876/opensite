@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>OpenSite.Boot</RootNamespace>
+    <Description>Starts computers from the network, for the site server and distribution points</Description>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <IsTrimmable>true</IsTrimmable>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../OpenSite.Protocol/OpenSite.Protocol.csproj" />
+    <InternalsVisibleTo Include="OpenSite.Server.Tests" />
+  </ItemGroup>
+</Project>

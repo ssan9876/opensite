@@ -9,7 +9,7 @@ namespace OpenSite.Protocol;
 public static class Trust
 {
     public const string ServerAuth = "1.3.6.1.5.5.7.3.1", ClientAuth = "1.3.6.1.5.5.7.3.2", PolicySigning = "1.3.6.1.5.5.7.3.3";
-    const string PolicyContext = "opensite-policy-v1\n", DpPolicyContext = "opensite-dp-policy-v1\n", TicketContext = "opensite-ticket-v1\n";
+    const string PolicyContext = "opensite-policy-v1\n", DpPolicyContext = "opensite-dp-policy-v1\n", TicketContext = "opensite-ticket-v1\n", JobContext = "opensite-osd-v1\n";
     /// <summary>Distribution points are known by ID, not by host name, so their certificates can never pass for the site server's.</summary>
     public static string DpHost(Guid id) => $"{id:N}.dp.opensite";
 
@@ -61,6 +61,13 @@ public static class Trust
     {
         var policy = OpenAs(signed, ProtocolJson.Default.DpPolicy, DpPolicyContext, ca);
         return policy.DpId == dp && policy.Nonce == nonce ? policy : throw new CryptographicException("The policy was made for another distribution point or an earlier request.");
+    }
+
+    public static SignedPolicy SignJob(OsdJob job, X509Certificate2 signer) => SignAs(job, ProtocolJson.Default.OsdJob, JobContext, signer);
+    public static OsdJob OpenJob(SignedPolicy signed, X509Certificate2 ca, string nonce)
+    {
+        var job = OpenAs(signed, ProtocolJson.Default.OsdJob, JobContext, ca);
+        return job.Nonce == nonce ? job : throw new CryptographicException("The task sequence was made for an earlier request.");
     }
 
     public static SignedPolicy SignTicket(ContentTicket ticket, X509Certificate2 signer) => SignAs(ticket, ProtocolJson.Default.ContentTicket, TicketContext, signer);

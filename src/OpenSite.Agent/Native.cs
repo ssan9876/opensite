@@ -7,12 +7,22 @@ static partial class Native
 {
     [LibraryImport("kernel32.dll")] public static partial uint GetSystemFirmwareTable(uint provider, uint table, byte[]? buffer, uint size);
     [LibraryImport("kernel32.dll")] [return: MarshalAs(UnmanagedType.Bool)] public static partial bool GetFirmwareType(out int type);
+    [LibraryImport("kernel32.dll", EntryPoint = "QueryDosDeviceW", StringMarshalling = StringMarshalling.Utf16)] public static partial uint QueryDosDevice(string name, [Out] char[] target, uint size);
     [LibraryImport("kernel32.dll")] public static partial uint WTSGetActiveConsoleSessionId();
     [LibraryImport("wtsapi32.dll", EntryPoint = "WTSQuerySessionInformationW")] [return: MarshalAs(UnmanagedType.Bool)] public static partial bool WTSQuerySessionInformation(nint server, uint session, int kind, out nint buffer, out uint bytes);
     [LibraryImport("wtsapi32.dll")] public static partial void WTSFreeMemory(nint p);
     [LibraryImport("netapi32.dll", StringMarshalling = StringMarshalling.Utf16)] public static partial int NetGetJoinInformation(string? server, out nint name, out int status);
     [LibraryImport("netapi32.dll", EntryPoint = "DsGetSiteNameW", StringMarshalling = StringMarshalling.Utf16)] public static partial int DsGetSiteName(string? computer, out nint name);
     [LibraryImport("netapi32.dll")] public static partial int NetApiBufferFree(nint p);
+    [LibraryImport("netapi32.dll", StringMarshalling = StringMarshalling.Utf16)] public static partial int NetJoinDomain(string? server, string domain, string? ou, string account, string password, uint options);
+    [LibraryImport("netapi32.dll", StringMarshalling = StringMarshalling.Utf16)] public static partial int NetUserModalsGet(string? server, uint level, out nint buffer);
+    [LibraryImport("netapi32.dll", StringMarshalling = StringMarshalling.Utf16)] public static partial int NetUserSetInfo(string? server, string user, uint level, in nint info, out uint badField);
+    /// <summary>Year, month, day of week, day, hour, minute, second, millisecond, in UTC.</summary>
+    [LibraryImport("kernel32.dll")] [return: MarshalAs(UnmanagedType.Bool)] public static partial bool SetSystemTime(ushort[] time);
+    [LibraryImport("advapi32.dll", EntryPoint = "OpenSCManagerW", SetLastError = true)] public static partial nint OpenSCManager(nint machine, nint database, uint access);
+    [LibraryImport("advapi32.dll", EntryPoint = "CreateServiceW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    public static partial nint CreateService(nint manager, string name, string displayName, uint access, uint type, uint start, uint error, string path, nint group, nint tag, nint dependencies, nint account, nint password);
+    [LibraryImport("advapi32.dll")] [return: MarshalAs(UnmanagedType.Bool)] public static partial bool CloseServiceHandle(nint h);
     [StructLayout(LayoutKind.Sequential)] public struct TpmInfo { public uint Struct, Version, Interface, Revision; }
     [LibraryImport("tbs.dll")] public static partial uint Tbsi_GetDeviceInfo(uint size, out TpmInfo info);
     [LibraryImport("kernel32.dll", EntryPoint = "CreateFileW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]

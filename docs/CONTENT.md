@@ -28,6 +28,7 @@ Passwords and keys are used for that one installation and are not stored. Networ
 
 - distribution point to site server: TCP 8643
 - computers to distribution point: TCP 8644, or the port you choose. The installer opens it in Windows Firewall, ufw or firewalld
+- for starting computers from the network, also UDP 67, 69 and 4011 and TCP 8646 (see [IMAGING.md](IMAGING.md))
 - site server to distribution point: TCP 22 or 5985 for a remote installation only
 
 An interrupted transfer continues where it stopped. You can limit the speed and the hours, in the server's own time zone.

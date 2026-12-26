@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/OpenSite.Agent/OpenSite.Agent.csproj" />
+    <Project Path="src/OpenSite.Boot/OpenSite.Boot.csproj" />
     <Project Path="src/OpenSite.Desktop/OpenSite.Desktop.csproj" />
     <Project Path="src/OpenSite.DistributionPoint/OpenSite.DistributionPoint.csproj" />
     <Project Path="src/OpenSite.Protocol/OpenSite.Protocol.csproj" />

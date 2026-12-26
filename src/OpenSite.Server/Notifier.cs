@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using OpenSite.Boot;
 
 namespace OpenSite.Server;
 
@@ -32,7 +33,7 @@ public static class AgentPackages
 {
     static readonly Microsoft.Extensions.FileProviders.ManifestEmbeddedFileProvider Files = new(typeof(AgentPackages).Assembly);
     static readonly ConcurrentDictionary<string, string?> Hashes = new();
-    static readonly string[] Names = ["opensite-agent-x64.exe", "opensite-agent-arm64.exe", "opensite-dp-win-x64.exe", "opensite-dp-win-arm64.exe", "opensite-dp-linux-x64", "opensite-dp-linux-arm64"];
+    static readonly string[] Names = ["opensite-agent-x64.exe", "opensite-agent-arm64.exe", "opensite-dp-win-x64.exe", "opensite-dp-win-arm64.exe", "opensite-dp-linux-x64", "opensite-dp-linux-arm64", BootService.Shim, BootService.Loader, BootService.Wimboot];
     public static Stream? OpenFile(string name) => Names.Contains(name) && Files.GetFileInfo("agent/" + name) is { Exists: true } f ? f.CreateReadStream() : null;
     public static Stream? Open(string arch) => OpenFile($"opensite-agent-{arch}.exe");
     public static string? FileHash(string name) => Hashes.GetOrAdd(name, a => { using var s = OpenFile(a); return s is null ? null : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(s)); });

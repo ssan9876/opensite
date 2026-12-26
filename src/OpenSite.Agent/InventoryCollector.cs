@@ -80,7 +80,7 @@ static class InventoryCollector
         from d in DriveInfo.GetDrives() where d.DriveType == DriveType.Fixed && d.IsReady
         select new JsonObject { ["letter"] = d.Name.TrimEnd('\\'), ["label"] = d.VolumeLabel, ["fileSystem"] = d.DriveFormat, ["sizeGB"] = Gb(d.TotalSize), ["freeGB"] = Gb(d.TotalFreeSpace), ["freePercent"] = d.TotalSize == 0 ? null : Math.Round(100.0 * d.TotalFreeSpace / d.TotalSize, 1) };
 
-    static IEnumerable<JsonObject> Disks()
+    internal static IEnumerable<JsonObject> Disks()
     {
         const uint queryProperty = 0x002D1400, geometry = 0x000700A0;
         for (var n = 0; n < 64; n++)
@@ -119,6 +119,8 @@ static class InventoryCollector
             };
         }
     }
+
+    public static string[] Macs() => Adapters().Select(n => string.Join(":", n.GetPhysicalAddress().GetAddressBytes().Select(b => b.ToString("X2")))).Distinct().Take(16).ToArray();
 
     public static string[] Addresses() => Adapters().Where(n => n.OperationalStatus == OperationalStatus.Up).SelectMany(n => n.GetIPProperties().UnicastAddresses).Select(a => a.Address)
         .Where(a => a.AddressFamily == AddressFamily.InterNetwork || a is { AddressFamily: AddressFamily.InterNetworkV6, IsIPv6LinkLocal: false }).OrderBy(a => a.AddressFamily).Select(a => a.ToString()).Distinct().Take(16).ToArray();

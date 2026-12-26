@@ -51,7 +51,7 @@ public static class SoftwareCatalog
                 case when s.state in ('Succeeded', 'Restart needed') then s.run_no else 0 end as "DoneRun", g.name as "Program", trim(p.name || ' ' || p.version) as "Package", g.command, g.timeout_minutes as "Timeout", g.success_codes as "Success", g.restart_codes as "Restarts", c.manifest, c.size
             from deployment d join collection_member m on m.collection_id = d.collection_id and m.device_id = @device left join deployment_status s on s.deployment_id = d.id and s.device_id = @device
                 left join package_program g on g.id = d.program_id left join package p on p.id = g.package_id left join content c on c.id = p.content_id
-            where d.enabled order by d.id
+            where d.enabled and d.sequence_id is null order by d.id
             """, new { device })).ToList();
         var windows = await db.QueryAsync<(int, int, int)>("select w.days, w.start_minute, w.minutes from collection_window w join collection_member m on m.collection_id = w.collection_id where m.device_id = @device order by w.id", new { device });
         return new(await Apps(db, rows.Select(r => r.App).OfType<int>().Distinct().ToArray()), rows.Select(r => new Deployment(r.Id, r.App,

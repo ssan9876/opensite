@@ -7,9 +7,13 @@ using OpenSite.Protocol;
 namespace OpenSite.DistributionPoint;
 
 /// <summary>Keeps in touch with the site server: reports progress and fetches the signed list of assigned content.</summary>
-sealed class SiteLink(DpState state, ContentWorker worker, ILogger<SiteLink> log) : BackgroundService
+sealed class SiteLink(DpState state, ContentWorker worker, DpBoot boot, ILogger<SiteLink> log) : BackgroundService
 {
-    protected override Task ExecuteAsync(CancellationToken stop) => Task.WhenAll(Task.Run(() => worker.Run(stop), stop), Task.Run(() => Talk(stop), stop));
+    protected override Task ExecuteAsync(CancellationToken stop) => Task.WhenAll(Task.Run(() => worker.Run(stop), stop), Task.Run(() => Talk(stop), stop), Task.Run(() => boot.Service.Run(stop), stop));
+    PxeSettings? _pxe;
+    string? _reported;
+
+    async Task BootChanged(CancellationToken stop) { try { while (boot.Status(_pxe is not null) == _reported) await Task.Delay(1000, stop); } catch (OperationCanceledException) { } }
 
     async Task Talk(CancellationToken stop)
     {
@@ -25,8 +29,12 @@ sealed class SiteLink(DpState state, ContentWorker worker, ILogger<SiteLink> log
                     var nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
                     Directory.CreateDirectory(state.Config.Content);
                     var (free, total) = ContentDownload.FreeSpace(state.Config.Content) ?? (0, 0);
-                    var signed = await site.CheckInDp(new(nonce, DpState.Version, DpState.Platform, state.Config.ListenPort, free, total, worker.Statuses()), stop);
-                    worker.Apply(Trust.OpenDp(signed, state.Authority, state.Config.DpId, nonce));
+                    var signed = await site.CheckInDp(new(nonce, DpState.Version, DpState.Platform, state.Config.ListenPort, free, total, worker.Statuses(), _reported = boot.Status(_pxe is not null)), stop);
+                    var policy = Trust.OpenDp(signed, state.Authority, state.Config.DpId, nonce);
+                    worker.Apply(policy);
+                    _pxe = policy.Pxe;
+                    // Only images that are completely here can be started
+                    await boot.Apply(_pxe is { } p ? p with { Images = p.Images.Where(i => worker.Holds(i.Manifest)).ToArray() } : null, site, stop);
                     if (failures > 0) log.LogInformation("The site server can be reached again");
                     failures = 0;
                     if (state.Identity.NotAfter < DateTime.Now.AddDays(60)) break;
@@ -34,7 +42,7 @@ sealed class SiteLink(DpState state, ContentWorker worker, ILogger<SiteLink> log
                     if (worker.Busy) { await Task.Delay(1000, stop); continue; }
                     using var pause = CancellationTokenSource.CreateLinkedTokenSource(stop);
                     var wait = site.WaitDp(pause.Token);
-                    await Task.WhenAny(wait, worker.Changed(pause.Token));
+                    await Task.WhenAny(wait, worker.Changed(pause.Token), BootChanged(pause.Token));
                     pause.Cancel();
                     try { await wait; } catch (OperationCanceledException) when (!stop.IsCancellationRequested) { }
                 }
@@ -59,7 +67,7 @@ public static class DpApp
         b.Services.AddWindowsService(o => o.ServiceName = Installer.Service);
         b.Services.AddSystemd();
         b.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
-        b.Services.AddSingleton(state).AddSingleton(clock ?? TimeProvider.System).AddSingleton<ContentWorker>().AddHostedService<SiteLink>();
+        b.Services.AddSingleton(state).AddSingleton(clock ?? TimeProvider.System).AddSingleton<ContentWorker>().AddSingleton<DpBoot>().AddHostedService<SiteLink>();
         b.WebHost.UseKestrelHttpsConfiguration().ConfigureKestrel(k =>
         {
             k.AddServerHeader = false;
