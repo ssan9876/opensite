@@ -55,7 +55,7 @@ await page.getByRole('row', { name: /viewer/ }).dblclick(); await dialog.getByLa
 await page.getByRole('row', { name: /^admin admin/ }).click(); assert(await ribbon.getByRole('button', { name: 'Delete' }).isDisabled(), 'own account must not be deletable')
 await tree.getByRole('button', { name: 'Security Roles' }).click(); await click('Create Role', ribbon); await fill('Name', 'Helpdesk', dialog); await dialog.getByLabel('View site settings and servers').check(); await click('Create', dialog); await page.getByRole('row', { name: /Helpdesk/ }).waitFor(); await shot('roles')
 await tree.getByRole('button', { name: 'Software Library' }).click(); await shot('library')
-await tree.getByRole('button', { name: 'Operating Systems' }).click(); await tree.getByRole('button', { name: 'Driver Packages' }).click(); await page.getByText(/Planned for phase/).waitFor()
+await tree.getByRole('button', { name: 'Operating Systems' }).click(); await tree.getByRole('button', { name: 'Driver Packages' }).click(); await page.getByText('There are no items to show.').waitFor()
 await tree.getByRole('button', { name: 'Monitoring' }).click(); await tree.getByRole('button', { name: 'System Status' }).click()
 if (!(await tree.getByRole('button', { name: 'Audit Log' }).isVisible())) await tree.getByRole('button', { name: 'System Status' }).click()
 await tree.getByRole('button', { name: 'Audit Log' }).click(); await page.getByRole('row', { name: /Create role/ }).first().click(); await shot('audit')

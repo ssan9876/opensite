@@ -10,8 +10,8 @@ namespace OpenSite.Server.Api;
 public sealed record ImageInput(string? Name, string? Description, string? Source, string? Inner, int? BootIndex, int[]? DpIds, int[]? GroupIds);
 /// <summary>Secrets are keyed "step/setting". Left out means unchanged; an empty text removes one.</summary>
 public sealed record SequenceInput(string? Name, string? Description, int BootImageId, OsdStep[]? Steps, Dictionary<string, string>? Secrets);
-/// <summary>ConfirmDevices must repeat the number of computers that a required deployment will erase.</summary>
-public sealed record OsdDeploymentInput(int? SequenceId, int CollectionId, bool Required, DateTimeOffset? AvailableAt, bool? Enabled, int? ConfirmDevices);
+/// <summary>Start: network, windows or both. AnyTime: from Windows also outside maintenance windows. ConfirmDevices must repeat the number of computers that a required deployment will erase.</summary>
+public sealed record OsdDeploymentInput(int? SequenceId, int CollectionId, bool Required, DateTimeOffset? AvailableAt, bool? Enabled, int? ConfirmDevices, string? Start = null, bool? AnyTime = null);
 /// <summary>An empty password removes it; null keeps it.</summary>
 public sealed record OsdSettingsInput(bool UnknownComputers, string? Password, int MaxRequired, bool CommandPrompt, int RunHours);
 public sealed record ImportInput(string? Name, string? Mac, string? HardwareId, int? CollectionId);
@@ -94,11 +94,22 @@ public static class OsdApi
             foreach (var d in dps) notifier.Wake(d);
             return Results.NoContent();
         }).Needs(Permissions.OsdManage);
+
+        // Boot media is made first and fetched afterwards, so that a problem is shown in the console and not saved as a broken file
+        api.MapPost("/images/boot/{id:int}/media", (int id, HttpContext c, Database data, MediaBuilder media) => Guarded(async () =>
+        {
+            var (key, name, size) = await media.Create(id, c.User().UserName, c.RequestAborted);
+            await using var db = await data.Open();
+            await c.Audit(db, "Create boot media", Kind("boot"), name);
+            return Results.Ok(new { key, size });
+        })).Needs(Permissions.OsdManage);
+        api.MapGet("/boot-media/{key}", (string key, HttpContext c, MediaBuilder media) =>
+            media.Find(key, c.User().UserName) is { } r ? Results.File(r.Path, "application/octet-stream", r.Name, enableRangeProcessing: true) : Auth.Problem(404, "This file is no longer there. Create the boot media again.")).Needs(Permissions.OsdManage);
     }
 
     static string Kind(string kind) => kind == "boot" ? "Boot image" : "Operating system image";
     static IResult NotAllowed() => Auth.Problem(403, "This is deployed to computers, so changing it needs the permission to deploy operating systems.");
-    static Task<bool> Deployed(NpgsqlConnection db, int image) => db.ExecuteScalarAsync<bool>("select exists (select 1 from deployment d join task_sequence s on s.id = d.sequence_id where s.boot_image_id = @image or exists (select 1 from task_sequence_use u where u.sequence_id = s.id and u.image_id = @image))", new { image });
+    public static Task<bool> Deployed(NpgsqlConnection db, int image) => db.ExecuteScalarAsync<bool>("select exists (select 1 from deployment d join task_sequence s on s.id = d.sequence_id where s.boot_image_id = @image or exists (select 1 from task_sequence_use u where u.sequence_id = s.id and u.image_id = @image))", new { image });
 
     static Task<IResult> SaveImage(int? id, string kind, ImageInput r, HttpContext c, Database data, ContentLibrary library, DpNotifier notifier) => Guarded(async () =>
     {
@@ -147,7 +158,7 @@ public static class OsdApi
         {
             await using var db = await data.Open();
             return await db.QueryAsync("""
-                select s.id, s.name, s.description, s.revision, i.name as "bootImage", s.created_by as "createdBy", s.created_at as "createdAt", s.changed_at as "changedAt", (select count(*)::int from deployment d where d.sequence_id = s.id) as deployments,
+                select s.id, s.name, s.description, s.revision, s.erases, s.in_windows as "inWindows", s.captures, i.name as "bootImage", s.created_by as "createdBy", s.created_at as "createdAt", s.changed_at as "changedAt", (select count(*)::int from deployment d where d.sequence_id = s.id) as deployments,
                     array(select o.name from task_sequence_use u join os_image o on o.id = u.image_id where u.sequence_id = s.id order by 1) as images
                 from task_sequence s join os_image i on i.id = s.boot_image_id order by s.name
                 """);
@@ -164,7 +175,8 @@ public static class OsdApi
                 missing = await db.QueryAsync<string>("""
                     with want as (select p.id from package p where p.image_id in (select image_id from task_sequence_use where sequence_id = @id union select boot_image_id from task_sequence where id = @id)
                         union select p.id from package p join app_type t on t.id = p.app_type_id join task_sequence_use u on u.app_id = t.app_id where u.sequence_id = @id
-                        union select g.package_id from package_program g join task_sequence_use u on u.program_id = g.id where u.sequence_id = @id)
+                        union select g.package_id from package_program g join task_sequence_use u on u.program_id = g.id where u.sequence_id = @id union select package_id from task_sequence_use where sequence_id = @id and package_id is not null
+                        union select b.package_id from boot_image_driver b join task_sequence t on t.boot_image_id = b.image_id where t.id = @id)
                     select trim(p.name || ' ' || p.version) from package p join want using (id) where not exists (select 1 from package_status s where s.package_id = p.id and s.state in ('Complete', 'Validating')) order by 1
                     """, new { id })
             });
@@ -195,8 +207,11 @@ public static class OsdApi
         var steps = r.Steps ?? [];
         var secrets = (id is null ? [] : await db.QueryAsync<string>("select step || '/' || setting from task_sequence_secret where sequence_id = @id for update", new { id }, tx)).ToHashSet();
         foreach (var (k, v) in r.Secrets ?? []) if (string.IsNullOrEmpty(v)) secrets.Remove(k); else secrets.Add(k);
-        SequenceRules.Check(steps, secrets);
+        var shape = SequenceRules.Check(steps, secrets);
         var all = steps.SelectMany(s => s.Tree()).ToDictionary(s => s.Id);
+        // Nobody confirmed that computers are erased when these deployments were made
+        if (id is not null && await db.QuerySingleOrDefaultAsync<(bool Erases, bool InWindows, bool Captures, bool Used)?>("select erases, in_windows, captures, exists (select 1 from deployment d where d.sequence_id = s.id) from task_sequence s where id = @id", new { id }, tx) is { Used: true } was && (shape.Erases && !was.Erases || shape.Captures && !was.Captures || shape.InWindows != was.InWindows))
+            return Auth.Problem(409, "This change makes the sequence start, erase or capture computers in another way than when it was deployed. Delete its deployments first.");
         secrets.RemoveWhere(k => !all.TryGetValue(k.Split('/')[0], out var s) || !StepTypes.Secrets.Contains((s.Type, k.Split('/')[^1])));
         foreach (var (k, v) in r.Secrets ?? [])
             if (!string.IsNullOrEmpty(v) && (k.Split('/') is not [var step, var setting] || !all.TryGetValue(step, out var s) ? "A password belongs to no step." : SequenceRules.SecretProblem(s, setting, v)) is { } bad) return Auth.Problem(400, bad);
@@ -208,17 +223,20 @@ public static class OsdApi
             var editions = JsonSerializer.Deserialize<WimEdition[]>(await db.ExecuteScalarAsync<string>("select editions::text from os_image where id = @image", new { image = int.Parse(s.Get("image")) }, tx) ?? "[]", JsonSerializerOptions.Web)!;
             if (editions.Length > 0 && editions.All(e => e.Index != int.Parse(s.Get("index")))) return Auth.Problem(400, $"{s.Name}: this image has no edition number {s.Get("index")}.");
         }
+        if (await db.ExecuteScalarAsync<int>("select count(*)::int from package where id = any(@Drivers) and is_driver", new { uses.Drivers }, tx) != uses.Drivers.Length) return Auth.Problem(400, "Choose a driver package.");
+        if (await db.ExecuteScalarAsync<int>("select count(*)::int from package where id = any(@Packages) and not is_driver and image_id is null and app_type_id is null", new { uses.Packages }, tx) != uses.Packages.Length) return Auth.Problem(400, "Choose a package.");
         var created = id is null;
         try
         {
-            id = await db.ExecuteScalarAsync<int?>(created ? "insert into task_sequence (name, description, boot_image_id, steps, created_by) values (@name, @description, @BootImageId, @steps::jsonb, @user) returning id"
-                : "update task_sequence set name = @name, description = @description, boot_image_id = @BootImageId, steps = @steps::jsonb, revision = revision + 1, changed_at = now() where id = @id returning id",
-                new { id, name = r.Name.Trim(), description = r.Description?.Trim() ?? "", r.BootImageId, steps = JsonSerializer.Serialize(steps, JsonSerializerOptions.Web), user = c.User().UserName }, tx);
+            id = await db.ExecuteScalarAsync<int?>(created ? "insert into task_sequence (name, description, boot_image_id, steps, erases, in_windows, captures, created_by) values (@name, @description, @BootImageId, @steps::jsonb, @Erases, @InWindows, @Captures, @user) returning id"
+                : "update task_sequence set name = @name, description = @description, boot_image_id = @BootImageId, steps = @steps::jsonb, erases = @Erases, in_windows = @InWindows, captures = @Captures, revision = revision + 1, changed_at = now() where id = @id returning id",
+                new { id, shape.Erases, shape.InWindows, shape.Captures, name = r.Name.Trim(), description = r.Description?.Trim() ?? "", r.BootImageId, steps = JsonSerializer.Serialize(steps, JsonSerializerOptions.Web), user = c.User().UserName }, tx);
             if (id is null) return Auth.Problem(404, "The task sequence no longer exists.");
             await db.ExecuteAsync("""
                 delete from task_sequence_use where sequence_id = @id; delete from task_sequence_secret where sequence_id = @id and step || '/' || setting <> all(@keep);
-                insert into task_sequence_use (sequence_id, image_id) select @id, unnest(@Images); insert into task_sequence_use (sequence_id, app_id) select @id, unnest(@Apps); insert into task_sequence_use (sequence_id, program_id) select @id, unnest(@Programs)
-                """, new { id, keep = secrets.ToArray(), uses.Images, uses.Apps, uses.Programs }, tx);
+                insert into task_sequence_use (sequence_id, image_id) select @id, unnest(@Images); insert into task_sequence_use (sequence_id, app_id) select @id, unnest(@Apps); insert into task_sequence_use (sequence_id, program_id) select @id, unnest(@Programs);
+                insert into task_sequence_use (sequence_id, package_id) select @id, unnest(@packs)
+                """, new { id, keep = secrets.ToArray(), uses.Images, uses.Apps, uses.Programs, packs = uses.Drivers.Concat(uses.Packages).Distinct().ToArray() }, tx);
             foreach (var (k, v) in r.Secrets ?? [])
                 if (!string.IsNullOrEmpty(v)) await db.ExecuteAsync("insert into task_sequence_secret values (@id, @step, @setting, @box) on conflict (sequence_id, step, setting) do update set box = excluded.box", new { id, step = k.Split('/')[0], setting = k.Split('/')[1], box = pki.Protect(v) }, tx);
         }
@@ -244,8 +262,8 @@ public static class OsdApi
             return c is null ? Auth.Problem(404, "The collection no longer exists.") : Results.Ok(new { devices = names.Count, names = names.Take(50), unknown = c.Value.Unknown, isProtected = c.Value.Members - names.Count, max = c.Value.Max });
         }).Needs(Permissions.OsdRead);
 
-        api.MapPost("/osd-deployments", (OsdDeploymentInput r, HttpContext c, Database data) => SaveDeployment(null, r, c, data)).Needs(Permissions.OsdDeploy);
-        api.MapPut("/osd-deployments/{id:int}", (int id, OsdDeploymentInput r, HttpContext c, Database data) => SaveDeployment(id, r, c, data)).Needs(Permissions.OsdDeploy);
+        api.MapPost("/osd-deployments", (OsdDeploymentInput r, HttpContext c, Database data, Notifier notifier) => SaveDeployment(null, r, c, data, notifier)).Needs(Permissions.OsdDeploy);
+        api.MapPut("/osd-deployments/{id:int}", (int id, OsdDeploymentInput r, HttpContext c, Database data, Notifier notifier) => SaveDeployment(id, r, c, data, notifier)).Needs(Permissions.OsdDeploy);
         api.MapDelete("/osd-deployments/{id:int}", async (int id, HttpContext c, Database data) =>
         {
             await using var db = await data.Open();
@@ -279,7 +297,7 @@ public static class OsdApi
         }).Needs(Permissions.OsdDeploy);
     }
 
-    static Task<IResult> SaveDeployment(int? id, OsdDeploymentInput r, HttpContext c, Database data) => Guarded(async () =>
+    static Task<IResult> SaveDeployment(int? id, OsdDeploymentInput r, HttpContext c, Database data, Notifier notifier) => Guarded(async () =>
     {
         await using var db = await data.Open();
         await using var tx = await db.BeginTransactionAsync();
@@ -289,25 +307,33 @@ public static class OsdApi
         var enabled = r.Enabled ?? true;
         if (await db.QuerySingleOrDefaultAsync<(string Name, bool Unknown)?>("select name, unknown from collection where id = @collection", new { collection }, tx) is not { } target) return Auth.Problem(400, "Choose a collection.");
         var devices = await db.ExecuteScalarAsync<int>($"select count(*)::int from ({Exposed}) x", new { CollectionId = collection }, tx);
+        var chosen = id is null ? r.SequenceId : await db.ExecuteScalarAsync<int?>("select sequence_id from deployment where id = @id", new { id }, tx);
+        if (await db.QuerySingleOrDefaultAsync<(bool Erases, bool InWindows, bool Captures)?>("select erases, in_windows, captures from task_sequence where id = @chosen for share", new { chosen }, tx) is not { } shape) return Auth.Problem(400, "Choose a task sequence.");
+        var start = shape.InWindows ? "windows" : r.Start ?? "network";
+        if (start is not ("network" or "windows" or "both")) return Auth.Problem(400, "Choose from where computers may start this.");
+        if (target.Unknown && start != "network") return Auth.Problem(400, "Unknown computers can only start a task sequence in Windows PE, from the network or from boot media.");
         if (r.Required && target.Unknown) return Auth.Problem(400, "A required deployment to unknown computers would erase any computer that starts from the network. Make it available instead.");
-        if (r.Required && enabled)
+        // A captured computer loses its identity and its agent, so by mistake that is as bad as erasing it
+        if (r.Required && enabled && (shape.Erases || shape.Captures))
         {
+            var does = shape.Erases ? "erase" : "reset and capture";
             var max = await db.ExecuteScalarAsync<int>("select max_required from osd_settings", transaction: tx);
-            if (devices > max) return Auth.Problem(400, $"This would erase {devices} computers. The site allows required deployments to at most {max}. Use a smaller collection, or change the limit in the deployment settings.");
-            if (r.ConfirmDevices != devices) return Results.Json(new { error = $"This will erase {devices} computers when they start from the network. Enter that number to confirm.", devices }, statusCode: 409);
+            if (devices > max) return Auth.Problem(400, $"This would {does} {devices} computers. The site allows required deployments to at most {max}. Use a smaller collection, or change the limit in the deployment settings.");
+            if (r.ConfirmDevices != devices) return Results.Json(new { error = $"This will {does} {devices} computers{(start == "network" ? " when they start from the network" : "")}. Enter that number to confirm.", devices }, statusCode: 409);
         }
         var available = (r.AvailableAt ?? DateTimeOffset.UtcNow).UtcDateTime;
         var created = id is null;
         try
         {
-            id = await db.ExecuteScalarAsync<int?>(created ? "insert into deployment (sequence_id, collection_id, required, available_at, deadline, enabled, created_by) values (@SequenceId, @collection, @Required, @available, case when @Required then @available::timestamptz end, @enabled, @user) returning id"
-                : "update deployment set required = @Required, available_at = @available, deadline = case when @Required then @available::timestamptz end, enabled = @enabled where id = @id returning id", new { id, r.SequenceId, collection, r.Required, available, enabled, user = c.User().UserName }, tx);
+            id = await db.ExecuteScalarAsync<int?>(created ? "insert into deployment (sequence_id, collection_id, required, available_at, deadline, enabled, start, any_time, created_by) values (@SequenceId, @collection, @Required, @available, case when @Required then @available::timestamptz end, @enabled, @start, @any, @user) returning id"
+                : "update deployment set required = @Required, available_at = @available, deadline = case when @Required then @available::timestamptz end, enabled = @enabled, start = @start, any_time = @any where id = @id returning id", new { id, start, any = r.AnyTime ?? false, r.SequenceId, collection, r.Required, available, enabled, user = c.User().UserName }, tx);
         }
         catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation) { return Auth.Problem(409, "This task sequence is already deployed to that collection."); }
         catch (PostgresException e) when (e.SqlState is PostgresErrorCodes.ForeignKeyViolation or PostgresErrorCodes.CheckViolation) { return Auth.Problem(400, "Choose a task sequence."); }
         var name = await db.ExecuteScalarAsync<string>("select s.name from deployment d join task_sequence s on s.id = d.sequence_id where d.id = @id", new { id }, tx);
         await c.Audit(db, created ? "Create deployment" : "Change deployment", "Deployment", $"{name} to {target.Name}", detail: $"Operating system, {(r.Required ? "required" : "available")}{(enabled ? "" : ", switched off")}, {(target.Unknown ? "unknown computers" : $"{devices} devices")}", tx: tx);
         await tx.CommitAsync();
+        if (start != "network") await SoftwareCatalog.Wake(db, notifier, c.User().UserName, collection);
         return Results.Ok(new { id });
     });
 
@@ -371,10 +397,11 @@ public static class OsdApi
 
     // ---- Computers in Windows PE. They have no certificate yet; the secret of their run identifies them. ----
 
+    public static bool Valid(OsdAsk? r) => r?.Identity is { Architecture: not null } i && i.HardwareId?.Length is null or <= 64;
+
     public static void MapComputers(WebApplication app)
     {
         var osd = app.MapGroup("/mp/osd").WithMetadata(new AnonymousApi());
-        static bool Valid(OsdAsk? r) => r?.Identity is { Architecture: not null } i && i.HardwareId?.Length is null or <= 64;
         osd.MapPost("/offers", (OsdAsk r, OsdService service) => Guarded(async () => Valid(r) ? Results.Ok(await service.List(r)) : Auth.Problem(400, "The request is not valid.")));
         osd.MapPost("/start", (OsdAsk r, HttpContext c, OsdService service) => Guarded(async () => Valid(r) ? Results.Ok(await service.Start(r, c.Connection.RemoteIpAddress?.MapToIPv4().ToString() ?? "")) : Auth.Problem(400, "The request is not valid.")));
 
@@ -414,6 +441,41 @@ public static class OsdApi
             if (await db.ExecuteScalarAsync<byte[]?>("select box from task_sequence_secret where sequence_id = @Sequence and step = @Step and setting = @Setting", new { run.Sequence, r.Step, r.Setting }) is not { } box) return Auth.Problem(404, "The task sequence has no such password.");
             await db.ExecuteAsync("insert into audit_log (user_name, action, object_type, object_name, client_ip, detail) values ('task sequence', 'Fetch password', 'Device', @Name, @ip, @detail)", new { run.Name, ip = c.Connection.RemoteIpAddress?.ToString() ?? "", detail = $"{run.Title}: {r.Setting}" });
             return Results.Ok(new OsdSecret(pki.Unprotect(box)));
+        }));
+
+        osd.MapPost("/drivers", (OsdDevices r, HttpContext c, Database data, OsdService service) => AsRun(c, data, service, async (db, run) =>
+        {
+            var sets = await DriverApi.Choose(db, r);
+            // From now on the run may download these too
+            await db.ExecuteAsync("update osd_run set manifests = array(select distinct unnest(manifests || @more)) where id = @Id", new { run.Id, more = sets.Select(s => s.Package.Manifest).ToArray() });
+            return Results.Ok(new OsdDrivers(sets));
+        }));
+
+        // A captured image arrives in parts. Offset is where the part belongs; the answer says where the next one does.
+        osd.MapPost("/upload", (long offset, HttpContext c, Database data, OsdService service, ContentLibrary library) => AsRun(c, data, service, async (db, run) =>
+        {
+            if (!run.Captures) return Auth.Problem(403, "This task sequence does not capture an image.");
+            var file = Captures.Part(library, run.Id);
+            PrivateFiles.CreateFolder(Path.GetDirectoryName(file)!);
+            using var body = new MemoryStream();
+            await c.Request.Body.CopyToAsync(body, c.RequestAborted);
+            try
+            {
+                if (ContentDownload.FreeSpace(library.SourceFolder) is { } free && free.Free < body.Length + (2L << 30)) return Auth.Problem(400, "There is not enough free space on the site server for this image.");
+                await using var f = new FileStream(file, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+                if (offset == f.Length && body.Length > 0) { f.Position = offset; await f.WriteAsync(body.GetBuffer().AsMemory(0, (int)body.Length)); }
+                return Results.Ok(new OsdUpload(f.Length));
+            }
+            catch (IOException e) { return Auth.Problem(409, "The site server could not store this part. " + e.Message); }
+        })).WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(32 << 20));
+        osd.MapPost("/captured", (OsdCaptured r, HttpContext c, Database data, OsdService service, ContentLibrary library) => AsRun(c, data, service, async (db, run) =>
+        {
+            if (!run.Captures) return Auth.Problem(403, "This task sequence does not capture an image.");
+            var name = await Captures.Finish(db, library, run, r);
+            await db.ExecuteAsync("insert into audit_log (user_name, action, object_type, object_name, client_ip, detail) values ('task sequence', 'Capture image', 'Operating system image', @name, @ip, @detail)", new { name, ip = c.Connection.RemoteIpAddress?.ToString() ?? "", detail = $"{run.Title} on {run.Name}" });
+            await Database.Status(db, "Information", "Operating system deployment", $"{run.Name}: the image {name} was captured. Distribute it before you use it.");
+            library.Signal();
+            return Results.NoContent();
         }));
 
         osd.MapPost("/enroll-token", (HttpContext c, Database data, OsdService service) => AsRun(c, data, service, async (db, run) =>

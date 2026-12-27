@@ -31,34 +31,31 @@ static class OsdHost
         try
         {
             var config = JsonSerializer.Deserialize(await File.ReadAllBytesAsync(Path.Combine(Environment.SystemDirectory, "opensite.json")), ProtocolJson.Default.BootConfig)!;
+            await ExtraDrivers();
             await Network();
             var address = await FindSite(config, TimeSpan.FromMinutes(5), CancellationToken.None);
             using var ca = X509CertificateLoader.LoadCertificate(config.Authority);
             using var site = new SiteClient(config.Server, config.Port, ca, null, address);
+            if (config.Resume is { } run) return await GoOn(config, address, run);
             var identity = Identity();
             string? password = null;
             OsdOffers offers;
             while (true)
             {
-                try { offers = await site.Offers(new(identity, password)); }
+                try { offers = await site.Offers(new(identity, password, config.Deployment, null, config.Key)); }
                 catch (SiteException e) when (e.Status == HttpStatusCode.BadRequest && password is not null) { Console.WriteLine(e.Message); offers = new(true, null, false, []); }
                 if (!offers.PasswordNeeded) break;
                 password = Ask("Password: ", true);
             }
             prompt = offers.CommandPrompt;
             Console.WriteLine($"This computer: {offers.Computer ?? "not known to the site"}, {identity.Manufacturer} {identity.Model}, serial number {identity.SerialNumber ?? "unknown"}");
-            if (Choose(offers.Items) is not { } offer) problem = "The site has nothing to install on this computer.";
+            if ((offers.Items.FirstOrDefault(i => i.Deployment == config.Deployment) ?? Choose(offers.Items)) is not { } offer) problem = "The site has nothing to install on this computer. If an installation is going on, remove the boot media, so that the computer starts from its disk.";
             else
             {
                 var nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
-                var start = await site.StartRun(new(identity, password, offer.Deployment, nonce));
+                var start = await site.StartRun(new(identity, password, offer.Deployment, nonce, config.Key));
                 var job = Trust.OpenJob(start.Job, ca, nonce);
-                var state = new OsdState(config, address, job, start.Secret, new()
-                {
-                    ["ComputerName"] = job.ComputerName ?? "", ["SerialNumber"] = identity.SerialNumber ?? "", ["Manufacturer"] = identity.Manufacturer ?? "", ["Model"] = identity.Model ?? "",
-                    ["MacAddress"] = identity.Macs.FirstOrDefault() ?? "", ["Architecture"] = identity.Architecture, ["RunId"] = job.Run.ToString()
-                });
-                var (end, error) = await Execute(state, CancellationToken.None);
+                var (end, error) = await Execute(NewState(config with { Deployment = null, Key = null }, address, job, start.Secret, identity), CancellationToken.None);
                 if (end == RunEnd.Failed) problem = error;
             }
         }
@@ -66,6 +63,41 @@ static class OsdHost
         if (problem is not null) await Stopped(problem, prompt);
         OsdSteps.Reboot();
         await Task.Delay(TimeSpan.FromMinutes(5)); // closing this program would restart Windows PE at once
+        return 0;
+    }
+
+    static OsdState NewState(BootConfig config, string? address, OsdJob job, string secret, OsdIdentity identity)
+    {
+        var all = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ComputerName"] = job.ComputerName ?? "", ["SerialNumber"] = identity.SerialNumber ?? "", ["Manufacturer"] = identity.Manufacturer ?? "", ["Model"] = identity.Model ?? "",
+            ["MacAddress"] = identity.Macs.FirstOrDefault() ?? "", ["Architecture"] = identity.Architecture, ["RunId"] = job.Run.ToString()
+        };
+        foreach (var v in job.Variables ?? []) all[v.Name] = v.Value;
+        return new(config, address, job, secret, all);
+    }
+
+    /// <summary>The sequence was in Windows and continues here. Its state is on the disk of that Windows.</summary>
+    static async Task<int> GoOn(BootConfig config, string? address, Guid run)
+    {
+        string? problem = null;
+        try
+        {
+            OsdState? state = null;
+            for (var i = 0; i < 20 && state is null; i++, await Task.Delay(1000)) // disks may appear late
+                foreach (var d in DriveInfo.GetDrives().Where(d => d.DriveType == DriveType.Fixed && d.IsReady && d.Name[..2] != Drive))
+                    if (Path.Combine(d.Name, OsdSteps.FolderName, StateName) is var file && File.Exists(file) && JsonSerializer.Deserialize(await File.ReadAllBytesAsync(file), OsdJson.Default.OsdState) is { } s && s.Job.Run == run)
+                    {
+                        state = s with { Site = config, Address = address, Variables = new(s.Variables, StringComparer.OrdinalIgnoreCase) { ["OSDrive"] = d.Name[..2] } };
+                        break;
+                    }
+            if (state is null) problem = "The task sequence that was going on is not on the disks of this computer. An encrypted disk cannot be read here.";
+            else if (await Execute(state, CancellationToken.None) is (RunEnd.Failed, var error)) problem = error;
+        }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { problem = e.Message; }
+        if (problem is not null) await Stopped(problem, false);
+        OsdSteps.Reboot();
+        await Task.Delay(TimeSpan.FromMinutes(5));
         return 0;
     }
 
@@ -127,6 +159,42 @@ static class OsdHost
         return false;
     }
 
+    /// <summary>Starts a deployed task sequence. True means that Windows PE is ready and the computer must restart; otherwise the sequence is waiting to run here.</summary>
+    public static async Task<bool> Begin(AgentState agent, int deployment, CancellationToken stop)
+    {
+        var identity = Identity();
+        var nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+        using var site = agent.Connect();
+        var begin = await site.BeginRun(new(identity, null, deployment, nonce), stop);
+        var config = new BootConfig(agent.File.Server, agent.File.Port, agent.File.Authority, await Lookup(agent.File.Server, stop));
+        if (begin.Start is { } start)
+        {
+            Save(NewState(config, null, Trust.OpenJob(start.Job, agent.Authority, nonce), start.Secret, identity));
+            return false;
+        }
+        var work = Path.Combine(Drive + "\\", OsdSteps.FolderName);
+        PrivateFiles.CreateFolder(work);
+        async Task Download(string name, string manifest, string folder, string[]? only, CancellationToken ct)
+        {
+            var access = await site.Locate(manifest, ct);
+            var done = new HashSet<(string, long)>();
+            for (var i = 0; ; i++)
+                try { Log.Write($"Downloading {name} from {access.Locations[i].Host}."); using var from = SiteClient.ForContent(access.Locations[i], agent.Authority, agent.Identity, access.Ticket); await ContentDownload.ToFolder(from, manifest, folder, done, (_, _) => { }, ct, only); return; }
+                catch (Exception e) when (!ct.IsCancellationRequested && i < access.Locations.Length - 1) { Log.Write("That did not work: " + e.GetBaseException().Message); }
+        }
+        var stage = new OsdStage(Download, (command, line, ct) => OsdSteps.Execute(command, work, Log.Write, line, ct), Log.Write);
+        try { await stage.Prepare(begin.Boot!, config with { Deployment = deployment, Key = begin.Key }, stop); await stage.Arm(stop); }
+        catch (Exception e) when (e is StepException or InvalidDataException) { throw new InvalidOperationException(e.Message); }
+        return true;
+    }
+
+    /// <summary>Windows PE may not be able to look up the name.</summary>
+    static async Task<string[]> Lookup(string server, CancellationToken stop)
+    {
+        try { return (await Dns.GetHostAddressesAsync(server, System.Net.Sockets.AddressFamily.InterNetwork, stop)).Where(a => !IPAddress.IsLoopback(a)).Select(a => a.ToString()).ToArray(); }
+        catch (System.Net.Sockets.SocketException) { return []; }
+    }
+
     // ---- Both ----
 
     static async Task<(RunEnd End, string? Error)> Execute(OsdState state, CancellationToken stop, Action? installCenter = null)
@@ -135,7 +203,7 @@ static class OsdHost
         var ca = X509CertificateLoader.LoadCertificate(state.Site.Authority);
         SiteClient Connect() => SiteClient.ForRun(state.Site.Server, state.Site.Port, ca, state.Secret, state.Address);
         OsdRunner? runner = null;
-        var report = new Reporter(Connect, () => OsdSteps.Folder(runner!.State), cancel);
+        var report = new Reporter(Connect, () => OsdSteps.Folder(runner!.State), cancel, (state.Job.Variables ?? []).Where(v => v.Hidden && v.Value.Length > 2).Select(v => v.Value).ToArray());
         var steps = new OsdSteps(() => runner!, Connect, report.Log, report.Progress, installCenter ?? (() => { }));
         runner = new(state, steps.Act, steps.Detect, Save, (line, name) => report.Step(runner!.Lines.Take(line + 1).Count(l => l.Step.Type != StepTypes.Group), name), report.Log);
         report.Steps = runner.Lines.Count(l => l.Step.Type != StepTypes.Group);
@@ -147,6 +215,7 @@ static class OsdHost
         string? error = null;
         try { end = await runner.Run(cancel.Token); error = runner.Error; }
         catch (OperationCanceledException) when (!stop.IsCancellationRequested) { end = RunEnd.Failed; error = "The task sequence was stopped by an administrator."; }
+        if (end == RunEnd.Restart && !Firmware.StartWindowsNext(OsdSteps.FromMemory ? runner["EfiDrive"] : null)) report.Log("The firmware could not be told to start from the disk. If the computer starts from the network or a USB stick again, change its boot order.");
         report.Log(end switch { RunEnd.Succeeded => "The task sequence is finished.", RunEnd.Restart => "Restarting.", _ => error ?? "Failed." });
         await report.Finish(end, error, sending, stop);
         if (end != RunEnd.Restart) Clean(OsdSteps.Folder(runner.State));
@@ -226,20 +295,42 @@ static class OsdHost
         catch (System.ComponentModel.Win32Exception e) { Console.WriteLine($"{name}: {e.Message}"); }
     }
 
+    /// <summary>Drivers that the administrator added to the boot image. Only those for network and storage devices that do not work yet are loaded.</summary>
+    static async Task ExtraDrivers()
+    {
+        var zip = Path.Combine(Environment.SystemDirectory, "drivers.zip");
+        if (!File.Exists(zip)) return;
+        try
+        {
+            var missing = Devices.WithoutDriver("CC_01", "CC_02").ToHashSet(StringComparer.OrdinalIgnoreCase);
+            Console.WriteLine($"{(missing.Count == 0 ? "All network and storage devices have a driver." : "Looking for drivers for network and storage devices.")}");
+            if (missing.Count == 0) return;
+            var arch = RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant();
+            var folder = Path.Combine(Drive + "\\", "OpenSite-drivers");
+            using var z = System.IO.Compression.ZipFile.OpenRead(zip);
+            foreach (var e in z.Entries.Where(e => e.FullName.EndsWith(".inf", StringComparison.OrdinalIgnoreCase)))
+            {
+                using var m = new MemoryStream();
+                using (var s = e.Open()) await s.CopyToAsync(m);
+                if (InfFile.Parse(m.ToArray()) is not { } inf || !inf.Architectures.Contains(arch) || !inf.HardwareIds.Any(missing.Contains)) continue;
+                // Windows PE has little space, so only the folder of this driver is unpacked
+                var dir = e.FullName[..(e.FullName.LastIndexOf('/') + 1)];
+                foreach (var f in z.Entries.Where(f => f.FullName.StartsWith(dir, StringComparison.Ordinal) && Manifest.PathProblem(f.FullName) is null))
+                {
+                    var to = Path.Combine([folder, .. f.FullName.Split('/')]);
+                    Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                    if (!File.Exists(to)) System.IO.Compression.ZipFileExtensions.ExtractToFile(f, to);
+                }
+                Console.WriteLine($"Loading {e.Name}: {inf.Provider} {inf.Version}.");
+                await Tool("drvload.exe", $"\"{Path.Combine([folder, .. e.FullName.Split('/')])}\"");
+            }
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) { Console.WriteLine("The extra drivers could not be used: " + e.Message); }
+    }
+
     static IEnumerable<string> MissingDrivers()
     {
-        var ids = new List<string>();
-        using (var pci = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\PCI"))
-            foreach (var kind in pci?.GetSubKeyNames() ?? [])
-            {
-                using var k = pci!.OpenSubKey(kind);
-                foreach (var one in k?.GetSubKeyNames() ?? [])
-                {
-                    using var d = k!.OpenSubKey(one);
-                    var all = (d?.GetValue("HardwareID") as string[] ?? []).Concat(d?.GetValue("CompatibleIDs") as string[] ?? []).ToArray();
-                    if (d?.GetValue("Service") is null && all.Any(i => i.Contains("CC_02", StringComparison.OrdinalIgnoreCase))) ids.AddRange(all.Where(i => i.Contains("&DEV_", StringComparison.OrdinalIgnoreCase)));
-                }
-            }
+        var ids = Devices.WithoutDriver("CC_02").ToList();
         if (ids.Count == 0) yield break;
         foreach (var inf in Directory.EnumerateFiles(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "INF"), "net*.inf"))
         {
@@ -249,7 +340,7 @@ static class OsdHost
     }
 
     /// <summary>Sends progress to the site in the background. A site that is away does not hold up the sequence.</summary>
-    sealed class Reporter(Func<SiteClient> connect, Func<string> folder, CancellationTokenSource cancel)
+    sealed class Reporter(Func<SiteClient> connect, Func<string> folder, CancellationTokenSource cancel, string[] hidden)
     {
         readonly Lock _gate = new();
         readonly StringBuilder _log = new();
@@ -264,6 +355,7 @@ static class OsdHost
         public void Log(string line)
         {
             if (line.Length == 0) return;
+            line = Mask(line);
             var text = $"{DateTimeOffset.UtcNow:yyyy-MM-dd HH:mm:ss} {line}{Environment.NewLine}";
             Console.WriteLine(line);
             lock (_gate)
@@ -274,6 +366,7 @@ static class OsdHost
                 try { PrivateFiles.CreateFolder(folder()); File.AppendAllText(Path.Combine(folder(), LogName), text); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             }
         }
+        string Mask(string text) { foreach (var h in hidden) text = text.Replace(h, "***"); return text; }
         void Wake() { try { _wake.Release(); } catch (SemaphoreFullException) { } }
         public void Step(int number, string name) { lock (_gate) { (_step, _name, _detail, _percent, _changed) = (number, name, "", null, true); } Wake(); }
         public void Progress(int? percent, string? detail) { lock (_gate) { if (percent == _percent && detail == _detail) return; (_percent, _detail, _changed) = (percent, detail ?? "", true); } }
@@ -297,7 +390,7 @@ static class OsdHost
             {
                 if (!_changed && state == SoftwareStates.Running && message is null) return;
                 sent = Math.Min(_log.Length, 150_000);
-                p = new(state, _step, Steps, message ?? (_detail.Length > 0 ? $"{_name}: {_detail}" : _name), state == SoftwareStates.Running ? _percent : null, _log.ToString(0, sent));
+                p = new(state, _step, Steps, Mask(message ?? (_detail.Length > 0 ? $"{_name}: {_detail}" : _name)), state == SoftwareStates.Running ? _percent : null, _log.ToString(0, sent));
                 _changed = _log.Length > sent;
             }
             try { using var site = connect(); await site.Progress(p, stop); lock (_gate) _log.Remove(0, Math.Min(sent, _log.Length)); }

@@ -259,6 +259,12 @@ public static class SoftwareApi
 
     static void MapPrograms(RouteGroupBuilder api)
     {
+        api.MapGet("/programs", async (Database data) =>
+        {
+            await using var db = await data.Open();
+            return await db.QueryAsync("select g.id, g.name, trim(p.name || ' ' || p.version) as package from package_program g join package p on p.id = g.package_id order by 3, 2");
+        }).Needs(Permissions.AppRead);
+
         api.MapGet("/packages/{id:int}/programs", async (int id, Database data) =>
         {
             await using var db = await data.Open();
@@ -270,7 +276,7 @@ public static class SoftwareApi
             var list = r.Programs ?? [];
             await using var db = await data.Open();
             await using var tx = await db.BeginTransactionAsync();
-            if (await db.ExecuteScalarAsync<string?>("select name from package where id = @id and app_type_id is null for update", new { id }, tx) is not { } name) return Auth.Problem(404, "The package no longer exists.");
+            if (await db.ExecuteScalarAsync<string?>("select name from package where id = @id and app_type_id is null and image_id is null and not is_driver for update", new { id }, tx) is not { } name) return Auth.Problem(404, "The package no longer exists.");
             var used = await SoftwareCatalog.PackageDeployedTo(db, id, tx);
             if (used.Length > 0 && !MayDeploy(c)) return NotAllowed();
             try
@@ -302,7 +308,7 @@ public static class SoftwareApi
             (count(*) filter (where s.state = 'Failed'))::int as failed, (count(*) filter (where s.state in ('Requirements not met', 'Skipped')))::int as other, (count(*) filter (where s.state = 'Available'))::int as offered, (count(*) filter (where s.state is null))::int as unknown
         """;
     const string Columns = """
-        d.id, d.app_id as "appId", d.program_id as "programId", d.collection_id as "collectionId", coalesce(trim(a.name || ' ' || a.version), q.name, trim(p.name || ' ' || p.version) || ': ' || g.name) as name, d.sequence_id as "sequenceId", l.unknown, l.name as collection, d.uninstall, d.required,
+        d.id, d.app_id as "appId", d.program_id as "programId", d.collection_id as "collectionId", coalesce(trim(a.name || ' ' || a.version), q.name, trim(p.name || ' ' || p.version) || ': ' || g.name) as name, d.sequence_id as "sequenceId", d.start, q.erases, q.in_windows as "inWindows", q.captures, l.unknown, l.name as collection, d.uninstall, d.required,
         d.available_at as "availableAt", d.deadline, d.any_time as "anyTime", d.restart, d.quiet, d.enabled, d.run_no as "runNo", d.created_by as "createdBy", d.created_at as "createdAt"
         """;
     const string From = "from deployment d join collection l on l.id = d.collection_id left join application a on a.id = d.app_id left join package_program g on g.id = d.program_id left join package p on p.id = g.package_id left join task_sequence q on q.id = d.sequence_id";

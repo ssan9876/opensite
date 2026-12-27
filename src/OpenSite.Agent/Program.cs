@@ -194,9 +194,12 @@ sealed class AgentService : ServiceBase
     {
         try
         {
-            if (OsdHost.Waiting && !await OsdHost.Resume(_installCenter, _stop.Token)) return; // restarting
-            if (AgentState.Load() is { } state) await AgentLoop.Run(state, _stop.Token);
-            else { Log.Write("This computer is not enrolled. Use the install command from the console."); _ = Task.Run(Stop); }
+            while (!_stop.IsCancellationRequested)
+            {
+                if (OsdHost.Waiting && !await OsdHost.Resume(_installCenter, _stop.Token)) return; // restarting
+                if (AgentState.Load() is { } state) await AgentLoop.Run(state, _stop.Token); // comes back when a task sequence is waiting
+                else { Log.Write("This computer is not enrolled. Use the install command from the console."); _ = Task.Run(Stop); return; }
+            }
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
         catch (Exception e) { Log.Write("The agent stopped unexpectedly: " + e); Environment.Exit(1); } // lets Windows restart the service

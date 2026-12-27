@@ -2,6 +2,11 @@
 # Installs a blank computer from the network, from PXE to a managed device with applications, using this build's own PXE service.
 # Everything runs in a private network namespace of the lab distro, so no DHCP or PXE answer can reach a real network. Run as root.
 # usage: osd.sh <name> <sb|nosb> <seconds> <opensite-server binary> [dp binary]      with a DP, that one does the PXE part
+# MODE=capture: the network card has no driver in Windows PE; the computer gets it from driver packages, goes back into Windows PE at the end and is captured.
+#   Then the captured image is installed on the same computer.
+#   Needs /lab/virtio/drivers with NetKVM, viostor and vioscsi from https://github.com/virtio-win (not part of this project).
+# MEDIA=cd or MEDIA=usb: starts from boot media made by the site instead of the network. It stays in, before the disk.
+# MODE=again: when the computer is managed, a second deployment starts from its Windows and installs it once more, without network boot.
 # The "operating system" is Windows PE applied to the disk, with a script that stands in for Windows Setup.
 H=$(dirname "$(readlink -f "$0")")
 if [ -z "$OSD_INSIDE" ]; then
@@ -9,6 +14,7 @@ if [ -z "$OSD_INSIDE" ]; then
   OSD_INSIDE=1 unshare -n -m bash "$(readlink -f "$0")" "$@"; R=$?
   kill $P; rm -f /run/osd-pg.sock; exit $R
 fi
+export MODE MEDIA; [ "$MODE" = capture ] && CARD=virtio-net-pci || CARD=e1000e
 N=$1; O=/lab/runs/$N; W=/lab/osd; rm -rf $O $W; mkdir -p $O $W/content/source /run/netns; mount -t tmpfs t /run/netns
 trap 'kill $(jobs -p) 2>/dev/null; sleep 1; pkill -f "^$W/" ' EXIT
 ip link set lo up
@@ -23,6 +29,7 @@ mkdir -p /etc/netns; printf 'nameserver 10.77.0.2\n' >$W/resolv.conf; mount --bi
 
 PE="/lab/pe/Program Files/Windows Kits/10/Assessment and Deployment Kit/Windows Preinstallation Environment/amd64/en-us/winpe.wim"
 cp "$PE" $W/content/source/winpe.wim
+[ "$MODE" = capture ] && { cp -r /lab/virtio/drivers $W/content/source/virtio; find $W/content/source/virtio -name "*.pdb" -delete; }
 # The stand-in: on every start it does what Windows Setup would do with our answer file, because this system forgets its registry
 printf '[LaunchApps]\r\ncmd.exe, /k %%SystemRoot%%\\System32\\fakesetup.cmd\r\n' >$W/winpeshl.ini
 sed 's/$/\r/' >$W/fakesetup.cmd <<'X'
@@ -30,6 +37,7 @@ sed 's/$/\r/' >$W/fakesetup.cmd <<'X'
 title Stand-in for Windows Setup
 wpeinit
 drvload %SystemRoot%\INF\net1ix64.inf
+for /f "delims=" %%i in ('dir /b /s %SystemRoot%\System32\DriverStore\FileRepository\netkvm.inf') do drvload "%%i"
 wpeutil InitializeNetwork
 wpeutil WaitForNetwork
 reg add HKLM\SYSTEM\Setup /v SystemSetupInProgress /t REG_DWORD /d 0 /f
@@ -49,15 +57,20 @@ $W/opensite-server run >$O/server.log 2>&1 &
 O_DIR=$O python3 -I $H/osd.py prepare "$5" || { tail -20 $O/server.log; exit 1; }
 
 if [ $2 = sb ]; then C=OVMF_CODE_4M.ms.fd V=OVMF_VARS_4M.ms.fd; else C=OVMF_CODE_4M.fd V=OVMF_VARS_4M.fd; fi
+case $MEDIA in
+  cd) M="-drive if=none,id=m,file=$W/media.iso,format=raw,readonly=on,media=cdrom -device ide-cd,drive=m,bus=ide.1,bootindex=1" ;;
+  usb) M="-drive if=none,id=m,file=$W/media.iso,format=raw,snapshot=on -device qemu-xhci -device usb-storage,drive=m,bootindex=1" ;;
+  *) M= BOOTNET=,bootindex=${NETBOOT:-1} ;;
+esac
 cp /usr/share/OVMF/$V $O/vars.fd; qemu-img create -q -f qcow2 $O/disk.qcow2 40G
 qemu-system-x86_64 -machine q35,smm=on -global driver=cfi.pflash01,property=secure,value=on -accel tcg,thread=multi -cpu Nehalem -smp ${SMP:-6} -m 4096 \
  -uuid 4c414230-0000-4000-8000-000000000001 -smbios type=1,manufacturer=Lab,product=Blank,serial=LAB0001,uuid=4c414230-0000-4000-8000-000000000001 \
  -drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/$C -drive if=pflash,format=raw,unit=1,file=$O/vars.fd \
  -drive if=none,id=d,file=$O/disk.qcow2,cache=unsafe -device ide-hd,drive=d,bus=ide.0,bootindex=${DISKBOOT:-2} \
- -netdev tap,id=n,ifname=tap77,script=no,downscript=no -device e1000e,netdev=n,mac=52:54:00:12:34:56,bootindex=${NETBOOT:-1} \
+ $M -netdev tap,id=n,ifname=tap77,script=no,downscript=no -device $CARD,netdev=n,mac=52:54:00:12:34:56$BOOTNET \
  -display none -vga std -serial file:$O/serial.log -monitor unix:$O/mon,server,nowait >$O/qemu.log 2>&1 &
 Q=$!
 ( while kill -0 $Q 2>/dev/null; do sleep 15; echo "screendump $O/s.ppm" | socat - unix-connect:$O/mon >/dev/null 2>&1; sleep 1; [ -s $O/s.ppm ] && pnmtopng $O/s.ppm >$O/$(date +%H%M%S).png 2>/dev/null; done ) &
-python3 -I $H/osd.py watch $3 $Q; R=$?
+O_DIR=$O python3 -I $H/osd.py watch $3 $Q; R=$?
 echo "--- server log"; grep -v "^ *$" $O/server.log | tail -${LINES_LOG:-15}; [ -f $O/dp.log ] && { echo "--- dp log"; tail -12 $O/dp.log; }
 exit $R

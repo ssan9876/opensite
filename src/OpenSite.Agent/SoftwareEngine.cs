@@ -24,7 +24,7 @@ sealed record Progress(int RunNo, string State, int? Code, string? Message, Date
 sealed record SoftwareFile(SoftwarePolicy? Policy, Dictionary<int, Progress> Items);
 
 /// <summary>One line in Software Center.</summary>
-sealed record SoftwareItem(int Id, string Name, string Publisher, string Version, string Description, bool Required, bool Uninstall, bool Quiet, string State, string? Message, DateTimeOffset? Deadline, bool CanInstall, bool CanUninstall);
+sealed record SoftwareItem(int Id, string Name, string Publisher, string Version, string Description, bool Required, bool Uninstall, bool Quiet, string State, string? Message, DateTimeOffset? Deadline, bool CanInstall, bool CanUninstall, string? Warning = null);
 
 [JsonSourceGenerationOptions(WriteIndented = true), JsonSerializable(typeof(SoftwareFile))]
 sealed partial class SoftwareJson : JsonSerializerContext;
@@ -33,7 +33,7 @@ sealed partial class SoftwareJson : JsonSerializerContext;
 /// Carries out deployments: checks what is installed, waits for deadlines and maintenance windows, downloads, installs, checks again and reports.
 /// It works from the last policy on disk, so deadlines also hold while the site server is away.
 /// </summary>
-sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> connect, Func<ContentAccess, ContentLocation, IContentSource> open, Action<string> log)
+sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> connect, Func<ContentAccess, ContentLocation, IContentSource> open, Action<string> log, Func<int, CancellationToken, Task<bool>>? begin = null)
 {
     static readonly TimeSpan Recheck = TimeSpan.FromHours(6);
     readonly Lock _gate = new();
@@ -43,7 +43,7 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
     SoftwareFile _state = new(null, []);
     string _policy = "";
 
-    static string Text(SoftwarePolicy p) => JsonSerializer.Serialize(p with { Deployments = p.Deployments.Select(d => d with { DoneRun = 0 }).ToArray() }, ProtocolJson.Default.SoftwarePolicy);
+    static string Text(SoftwarePolicy p) => JsonSerializer.Serialize(p with { Deployments = p.Deployments.Select(d => d.Sequence is null ? d with { DoneRun = 0 } : d).ToArray() }, ProtocolJson.Default.SoftwarePolicy);
 
     public void Load()
     {
@@ -109,8 +109,9 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
                 var i = _state.Items.GetValueOrDefault(d.Id);
                 var state = i?.State ?? SoftwareStates.Waiting;
                 var idle = i is not null && i.Request is null && state is SoftwareStates.Available or SoftwareStates.Failed || i is not null && i.Request is null && state == SoftwareStates.Waiting && d.Required;
-                return new SoftwareItem(d.Id, app?.Name ?? $"{d.Program?.Package}: {d.Program?.Name}", app?.Publisher ?? "", app?.Version ?? "", app?.Description ?? "", d.Required, d.Uninstall, d.Quiet, state, i?.Message, d.Deadline,
-                    idle, !d.Required && !d.Uninstall && state == SoftwareStates.Succeeded && i?.Request is null && app?.Types.Any(t => t.Uninstall is not null) == true);
+                return new SoftwareItem(d.Id, app?.Name ?? d.Sequence?.Name ?? $"{d.Program?.Package}: {d.Program?.Name}", app?.Publisher ?? "", app?.Version ?? "", app?.Description ?? d.Sequence?.Description ?? "", d.Required, d.Uninstall, d.Quiet, state, i?.Message, d.Deadline,
+                    idle, !d.Required && !d.Uninstall && state == SoftwareStates.Succeeded && i?.Request is null && app?.Types.Any(t => t.Uninstall is not null) == true, d.Sequence?.Erases == true ? "This installs Windows again. The computer restarts, and all programs and files on it are erased. Copy what you want to keep to another place first."
+                        : d.Sequence?.Captures == true ? "This makes an image of this computer. Afterwards its Windows starts like a new one, and the organization no longer manages it. Do this only on a computer that was set up for it." : null);
             }).ToList();
         }
     }
@@ -203,6 +204,7 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
             return;
         }
 
+        if (d.Sequence is { } sequence) { await Sequence(p, d, i, sequence, stop); return; }
         if (p.Apps.FirstOrDefault(a => a.Id == d.App) is not { } app) return;
         if (Overruled(p, d, app) is { } why) { Set(d, SoftwareStates.Skipped, why, also: x => x with { Request = null }); return; }
         var uninstall = d.Uninstall || i.Request == "uninstall";
@@ -222,6 +224,16 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
         if (present) { Set(d, SoftwareStates.Succeeded, null, i.State is SoftwareStates.Succeeded or SoftwareStates.RestartNeeded ? i.Code : null, x => x with { Request = null, Attempts = 0, RetryAt = null }); return; }
         if (!Due(p, d, i, type.TimeoutMinutes)) return;
         await Attempt(d, stop, () => Install(p, d, app, type, facts, [], stop));
+    }
+
+    /// <summary>Only starts it. What happens afterwards is reported by the task sequence itself.</summary>
+    async Task Sequence(SoftwarePolicy p, Deployment d, Progress i, SequenceDef sequence, CancellationToken stop)
+    {
+        if (i.State == SoftwareStates.RestartNeeded) { Fail(d, "The computer restarted, but Windows PE did not start the task sequence."); return; } // a new Windows would have a new agent
+        if (d.Required && d.DoneRun >= d.RunNo) { Set(d, SoftwareStates.Succeeded, also: x => x with { Request = null }); return; }
+        if (i.State == SoftwareStates.Running) i = i with { State = SoftwareStates.Available };
+        if (begin is null || !Due(p, d, i, 60)) return;
+        await Attempt(d, stop, async () => await begin(d.Id, stop) ? new(SoftwareStates.RestartNeeded, null, sequence.Erases ? "The computer restarts and installs Windows again." : "The computer restarts into Windows PE.") : new(SoftwareStates.Running, null, "The task sequence is running."));
     }
 
     /// <summary>Two deployments may want opposite things. Installing wins over removing, and a replacement wins over what it replaces.</summary>
@@ -256,8 +268,8 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
 
     void AskRestart(SoftwarePolicy p, Deployment d, Progress i)
     {
-        if (!d.Restart || i.Restarting) return;
-        if (!d.AnyTime && p.Windows.Length > 0 && WindowCalendar.Look(p.Windows, machine.Now, machine.Zone, p.RestartMinutes) is (false, var next)) { if (next is { } at) WakeAt(at); return; }
+        if (!d.Restart && d.Sequence is null || i.Restarting) return;
+        if (!d.AnyTime && (d.Required || d.Sequence is null) && p.Windows.Length > 0 && WindowCalendar.Look(p.Windows, machine.Now, machine.Zone, p.RestartMinutes) is (false, var next)) { if (next is { } at) WakeAt(at); return; }
         lock (_gate)
         {
             var already = _state.Items.Values.Any(x => x.Restarting && x.Boot is not null);
@@ -265,8 +277,11 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
             if (already) return; // one countdown is enough
         }
         Save();
-        log($"The computer restarts in {p.RestartMinutes} minutes to finish an installation.");
-        machine.Restart(p.RestartMinutes, "Your organization installed software that needs a restart. Save your work.");
+        // Whoever clicked it has read the warning and is waiting
+        var minutes = d.Sequence is not null && !d.Required ? 1 : p.RestartMinutes;
+        log($"The computer restarts in {minutes} minutes{(d.Sequence is null ? " to finish an installation" : " into Windows PE")}.");
+        machine.Restart(minutes, d.Sequence?.Erases == true ? "Your organization installs Windows again on this computer. All programs and files on it are erased."
+            : d.Sequence is not null ? "Your organization runs maintenance on this computer. Save your work." : "Your organization installed software that needs a restart. Save your work.");
     }
 
     // ---- Doing it ----

@@ -16,7 +16,7 @@ namespace OpenSite.SoftwareCenter
     public sealed class Item
     {
         public int Id { get; set; } public string Name { get; set; } public string Publisher { get; set; } public string Version { get; set; } public string Description { get; set; } public bool Required { get; set; }
-        public bool Uninstall { get; set; } public bool Quiet { get; set; } public string State { get; set; } public string Message { get; set; } public string Deadline { get; set; } public bool CanInstall { get; set; } public bool CanUninstall { get; set; }
+        public bool Uninstall { get; set; } public bool Quiet { get; set; } public string State { get; set; } public string Message { get; set; } public string Deadline { get; set; } public bool CanInstall { get; set; } public bool CanUninstall { get; set; } public string Warning { get; set; }
         public DateTime? When => DateTimeOffset.TryParse(Deadline, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d) ? d.LocalDateTime : (DateTime?)null;
         public string Status
         {
@@ -172,6 +172,7 @@ namespace OpenSite.SoftwareCenter
             {
                 if (!(Selected is Item i)) return;
                 if (i.CanUninstall && MessageBox.Show(this, $"Uninstall {i.Name}?", Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+                if (!i.CanUninstall && i.Warning != null && MessageBox.Show(this, i.Warning, i.Name, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
                 _go.Enabled = false;
                 var a = await Task.Run(() => Agent.Ask(i.CanUninstall ? "uninstall" : "install", i.Id));
                 Display(a);

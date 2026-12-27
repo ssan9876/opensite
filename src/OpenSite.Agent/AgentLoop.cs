@@ -6,12 +6,16 @@ namespace OpenSite.Agent;
 
 static class AgentLoop
 {
-    public static async Task Run(AgentState state, CancellationToken stop)
+    /// <summary>Returns when it should stop, or when a task sequence was started that runs in this Windows.</summary>
+    public static async Task Run(AgentState state, CancellationToken end)
     {
+        using var both = CancellationTokenSource.CreateLinkedTokenSource(end);
+        var stop = both.Token;
         // Command lines and downloads are kept away from ordinary users
         var folder = Path.Combine(AgentState.Dir, "software");
         PrivateFiles.CreateFolder(folder);
-        var software = new SoftwareEngine(new Machine(folder), folder, state.Connect, (access, at) => SiteClient.ForContent(at, state.Authority, state.Identity, access.Ticket), Log.Write);
+        var software = new SoftwareEngine(new Machine(folder), folder, state.Connect, (access, at) => SiteClient.ForContent(at, state.Authority, state.Identity, access.Ticket), Log.Write,
+            async (deployment, ct) => { if (await OsdHost.Begin(state, deployment, ct)) return true; both.CancelAfter(2000); return false; });
         software.Load();
         await Task.WhenAll(Connect(state, software, stop), software.Run(stop), CenterPipe.Run(software, state.File.SiteCode, stop));
     }

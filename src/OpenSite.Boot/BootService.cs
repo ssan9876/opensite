@@ -36,6 +36,7 @@ public sealed partial class BootService(IBootSite site, ILogger log, BootPorts? 
     public const string Agent = "opensite-agent-x64.exe", Shim = "ipxe-shim.efi", Loader = "ipxe.efi", Wimboot = "wimboot";
     public static readonly string[] FileNames = [Agent, Shim, Loader, Wimboot];
     const string Shell = "[LaunchApps]\r\nwpeinit.exe\r\n%SYSTEMROOT%\\System32\\opensite-agent.exe, osd\r\n";
+    public static byte[] ShellFile => Encoding.ASCII.GetBytes(Shell);
     readonly BootPorts _ports = ports ?? new();
     readonly SemaphoreSlim _changed = new(0);
     readonly ConcurrentDictionary<string, (DateTime At, Task<PxeAnswer?> Answer)> _asked = new();
@@ -216,7 +217,7 @@ public sealed partial class BootService(IBootSite site, ILogger log, BootPorts? 
     [GeneratedRegex(@"[^A-Za-z0-9 .,_()\-]")] private static partial Regex Unsafe();
 
     // wimboot names the files after the last part of their address, whatever else iPXE is told
-    string Menu(PxeAnswer a, int index, string own)
+    string Menu(PxeAnswer a, BootImage image, string own)
     {
         var url = $"http://{own}:{_ports.Http}/boot";
         var name = Unsafe().Replace(a.Name, "_");
@@ -225,10 +226,11 @@ public sealed partial class BootService(IBootSite site, ILogger log, BootPorts? 
             echo
             echo OpenSite: {name}
             {(a.Required ? "" : "prompt --timeout 10000 Press any key within 10 seconds to install an operating system. || exit 1")}
-            kernel {url}/wimboot index={index} || goto failed
+            kernel {url}/wimboot index={image.Index} || goto failed
             initrd {url}/opensite-agent.exe || goto failed
             initrd {url}/winpeshl.ini || goto failed
             initrd {url}/opensite.json || goto failed
+            {(image.Drivers is { Length: > 0 } ? $"initrd {url}/image/{a.Image}/{DriverZip.Name} || goto failed" : "")}
             initrd {url}/image/{a.Image}/boot.wim || goto failed
             boot
             :failed
@@ -263,13 +265,19 @@ public sealed partial class BootService(IBootSite site, ILogger log, BootPorts? 
                     var ids = Guid.TryParse(c.Request.Query["id"], out var id) ? new[] { id.ToString().ToUpperInvariant(), new Guid(id.ToByteArray(), true).ToString().ToUpperInvariant() } : [];
                     if (mac.Length != 17 || await Ask(mac, ids, c.RequestAborted) is not { } a || s.Images.FirstOrDefault(i => i.Id == a.Image) is not { } image) { await Send("#!ipxe\necho Nothing to install. Starting from the disk.\nsleep 3\nexit 1\n"u8.ToArray()); return; }
                     log.LogInformation("Network boot: {Mac} at {Address} loads Windows PE for {Name}", mac, c.Connection.RemoteIpAddress?.MapToIPv4(), a.Name);
-                    await Send(Encoding.ASCII.GetBytes(Menu(a, image.Index, own.ToString())));
+                    await Send(Encoding.ASCII.GetBytes(Menu(a, image, own.ToString())));
                     return;
                 case "/boot/wimboot": await Send(site.ReadFile(Wimboot)); return;
                 case "/boot/opensite-agent.exe": await Send(site.ReadFile(Agent)); return;
-                case "/boot/winpeshl.ini": await Send(Encoding.ASCII.GetBytes(Shell)); return;
+                case "/boot/winpeshl.ini": await Send(ShellFile); return;
                 case "/boot/opensite.json": await Send(JsonSerializer.SerializeToUtf8Bytes(s.Config with { Addresses = [.. s.Config.Addresses, .. await site.SiteAddresses(own, c.RequestAborted)] }, ProtocolJson.Default.BootConfig)); return;
                 default:
+                    if (path.Split('/') is ["", "boot", "image", var withDrivers, DriverZip.Name] && int.TryParse(withDrivers, out var k) && s.Images.FirstOrDefault(i => i.Id == k)?.Drivers is { Length: > 0 } drivers)
+                    {
+                        // Most computers can start without extra drivers, so a problem with them must not stop everything
+                        try { await Send(DriverZip.Build(site.Store, drivers)); } catch (InvalidDataException e) { log.LogWarning("Network boot: Windows PE starts without its extra drivers. {Message}", e.Message); await Send([0x50, 0x4B, 5, 6, .. new byte[18]]); }
+                        return;
+                    }
                     if (path.Split('/') is ["", "boot", "image", var number, "boot.wim"] && int.TryParse(number, out var n) && s.Images.FirstOrDefault(i => i.Id == n) is { } wanted && site.Store.ReadManifest(wanted.Manifest)?.Files is [var file])
                     {
                         c.Response.ContentLength = file.Size;

@@ -14,10 +14,12 @@ public sealed record AppLink(int App, bool Uninstall);
 public sealed record AppDef(int Id, string Name, string Publisher, string Version, string Description, AppType[] Types, int[] Needs, AppLink[] Supersedes);
 public sealed record ProgramDef(int Id, string Name, string Package, string? Manifest, long Size, string Command, int TimeoutMinutes, int[] SuccessCodes, int[] RestartCodes);
 /// <summary>
-/// Exactly one of App and Program is set. RunNo goes up when an administrator asks to run it again; DoneRun is the last run that the site knows has finished,
+/// Exactly one of App, Program and Sequence is set. RunNo goes up when an administrator asks to run it again; DoneRun is the last run that the site knows has finished,
 /// so a program does not run twice after the agent was reinstalled.
 /// </summary>
-public sealed record Deployment(int Id, int? App, ProgramDef? Program, bool Uninstall, bool Required, DateTimeOffset Available, DateTimeOffset? Deadline, bool AnyTime, bool Restart, bool Quiet, int RunNo, int DoneRun);
+public sealed record Deployment(int Id, int? App, ProgramDef? Program, bool Uninstall, bool Required, DateTimeOffset Available, DateTimeOffset? Deadline, bool AnyTime, bool Restart, bool Quiet, int RunNo, int DoneRun, SequenceDef? Sequence = null);
+/// <summary>A task sequence that starts from Windows. Erases means that nothing on the disk survives it.</summary>
+public sealed record SequenceDef(string Name, string Description, bool Erases, bool Captures = false);
 /// <summary>Weekly maintenance window in the computer's own time. Days: 1 is Sunday, 2 Monday, 4 Tuesday and so on. Start is minutes after midnight.</summary>
 public sealed record MaintenanceWindow(int Days, int Start, int Minutes);
 public sealed record SoftwarePolicy(AppDef[] Apps, Deployment[] Deployments, MaintenanceWindow[] Windows, int RestartMinutes);

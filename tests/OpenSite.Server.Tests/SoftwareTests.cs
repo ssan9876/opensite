@@ -440,3 +440,44 @@ public sealed class SoftwareTests(SiteFixture site) : IClassFixture<SiteFixture>
         }
     }
 }
+
+/// <summary>When the agent starts a task sequence by itself.</summary>
+public sealed class SequenceStartTests
+{
+    [Fact]
+    public async Task Starts_when_due_and_once()
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var m = new FakeMachine();
+            var (calls, staged) = (0, true);
+            var e = new SoftwareEngine(m, dir, () => throw new IOException("no site"), (_, _) => throw new IOException(), _ => { }, (_, _) => { calls++; return Task.FromResult(staged); });
+            SoftwarePolicy P(bool required, int done = 0) => new([], [new(1, null, null, false, required, m.Now.AddMinutes(-5), required ? m.Now.AddHours(1) : null, true, false, false, 1, done, new("Windows", "", true))], [], 60);
+            e.Update(P(true), false);
+            await e.Pass(default);
+            Assert.Equal((0, SoftwareStates.Waiting), (calls, e.View().Single().State));
+            Assert.Contains("erased", e.View().Single().Warning);
+            m.Now = m.Now.AddHours(2);
+            await e.Pass(default); await e.Pass(default);
+            Assert.Equal((1, SoftwareStates.RestartNeeded, 1), (calls, e.View().Single().State, m.Restarts));
+            m.BootTime = m.Now; // back in the old Windows: Windows PE did not work
+            await e.Pass(default); await e.Pass(default);
+            Assert.Equal((1, SoftwareStates.Failed), (calls, e.View().Single().State));
+            e.Update(P(true, 1), false);
+            await e.Pass(default);
+            Assert.Equal((1, SoftwareStates.Succeeded), (calls, e.View().Single().State));
+
+            e.Update(P(false), false);
+            await e.Pass(default);
+            Assert.Equal(1, calls);
+            staged = false;
+            Assert.Null(e.Request(1, false));
+            await e.Pass(default);
+            Assert.Equal((2, SoftwareStates.Running), (calls, e.View().Single().State));
+            await e.Pass(default); // the sequence is over, so it is on offer again
+            Assert.Equal((2, SoftwareStates.Available), (calls, e.View().Single().State));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+}

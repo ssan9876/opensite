@@ -97,8 +97,7 @@ export function Shell({ me, site, signOut, reloadSite }: { me: Me; site: any; si
             : <ListView key={at} label={node.label} columns={node.columns!} rows={rows} selected={sel} onSelect={setSel} onOpen={main && (() => run(main))} onMenu={(x, y) => setMenu({ x, y, items: rowMenu() })} empty="There are no items to show." />}
           <div className="split h" aria-label="Resize details" {...detSplit} />
           <section className="detail" aria-label="Details">{sel ? <Details node={node} row={sel} /> : wait('Select an item to see its details.')}</section>
-        </> : node.children ? <div className="overview"><h1>{node.label}</h1><ul>{node.children.filter(n => visible(n, me)).map(n => <li key={n.id}><button type="button" onClick={() => { setOpen(o => new Set(o).add(n.id)); go(n.id) }}><Icon name={n.icon} size={26} /><span><strong>{n.label}</strong>{n.phase ? <small>Planned for phase {n.phase}</small> : null}</span></button></li>)}</ul></div>
-          : <div className="overview"><h1>{node.label}</h1><p>{node.about}</p><p className="banner">Not built yet. Planned for phase {node.phase}.</p></div>}
+        </> : <div className="overview"><h1>{node.label}</h1><ul>{node.children!.filter(n => visible(n, me)).map(n => <li key={n.id}><button type="button" onClick={() => { setOpen(o => new Set(o).add(n.id)); go(n.id) }}><Icon name={n.icon} size={26} /><span><strong>{n.label}</strong></span></button></li>)}</ul></div>}
       </main>
       <footer className="status"><span>{error ? 'Not connected' : 'Ready'}</span><span>{me.roles.join(', ')}</span><span>Version {site?.version}</span></footer>
       {menu && <ContextMenu {...menu} onClose={() => setMenu(null)} />}

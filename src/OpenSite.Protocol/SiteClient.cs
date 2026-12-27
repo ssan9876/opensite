@@ -118,6 +118,23 @@ public sealed class SiteClient : IDisposable, IContentSource
     public Task<OsdOffers> Offers(OsdAsk r, CancellationToken ct = default) => Send("osd/offers", r, ProtocolJson.Default.OsdAsk, ProtocolJson.Default.OsdOffers, ct);
     public Task<OsdStart> StartRun(OsdAsk r, CancellationToken ct = default) => Send("osd/start", r, ProtocolJson.Default.OsdAsk, ProtocolJson.Default.OsdStart, ct);
     public async Task<string> Secret(string step, string setting, CancellationToken ct = default) => (await Send("osd/secret", new(step, setting), ProtocolJson.Default.OsdSecretRequest, ProtocolJson.Default.OsdSecret, ct)).Value;
+    /// <summary>For an enrolled computer that starts a task sequence from Windows.</summary>
+    public Task<OsdBegin> BeginRun(OsdAsk r, CancellationToken ct = default) => Send("osd-begin", r, ProtocolJson.Default.OsdAsk, ProtocolJson.Default.OsdBegin, ct);
+    /// <summary>Sends a part of a captured image. Returns how much the site has, which may differ from what this computer thinks. An empty part only asks.</summary>
+    public async Task<long> Upload(long offset, ReadOnlyMemory<byte> part, CancellationToken ct = default)
+    {
+        using var body = new ReadOnlyMemoryContent(part);
+        using var a = await _http.PostAsync("osd/upload?offset=" + offset, body, ct);
+        await Check(a, ct);
+        return (await a.Content.ReadFromJsonAsync(ProtocolJson.Default.OsdUpload, ct))!.Offset;
+    }
+    public async Task Captured(OsdCaptured r, CancellationToken ct = default)
+    {
+        _http.Timeout = TimeSpan.FromMinutes(30); // the site reads the whole file once more. Only possible on a client that has not been used yet.
+        using var a = await _http.PostAsJsonAsync("osd/captured", r, ProtocolJson.Default.OsdCaptured, ct);
+        await Check(a, ct);
+    }
+    public Task<OsdDrivers> Drivers(OsdDevices r, CancellationToken ct = default) => Send("osd/drivers", r, ProtocolJson.Default.OsdDevices, ProtocolJson.Default.OsdDrivers, ct);
     /// <summary>A one-time token with which this computer enrols as the device that the run belongs to.</summary>
     public async Task<string> EnrollToken(CancellationToken ct = default) => (await Send("osd/enroll-token", new("", ""), ProtocolJson.Default.OsdSecretRequest, ProtocolJson.Default.OsdSecret, ct)).Value;
     public async Task Progress(OsdProgress r, CancellationToken ct = default)

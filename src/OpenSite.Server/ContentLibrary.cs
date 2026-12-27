@@ -41,9 +41,9 @@ public sealed class ContentLibrary(Database data, DpNotifier notifier, Notifier 
         PrivateFiles.CreateFolder(Store.Root);
         PrivateFiles.CreateFolder(SourceFolder);
         await using var db = await data.Open(stop);
-        if (await db.QuerySingleOrDefaultAsync<(int Id, string Name, string Source, string Inner, int? Image)?>("update package set state = 'Processing', error = '', read_bytes = 0 where id = (select id from package where state = 'Pending' order by id limit 1) returning id, name, source, inner_path, image_id") is { } p)
+        if (await db.QuerySingleOrDefaultAsync<(int Id, string Name, string Source, string Inner, int? Image, bool Driver)?>("update package set state = 'Processing', error = '', read_bytes = 0 where id = (select id from package where state = 'Pending' order by id limit 1) returning id, name, source, inner_path, image_id, is_driver") is { } p)
         {
-            try { await Import(db, p.Id, p.Name, p.Source, p.Inner, p.Image, stop); }
+            try { await Import(db, p.Id, p.Name, p.Source, p.Inner, p.Image, p.Driver, stop); }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { throw; }
             catch (Exception e) when (e is ContentException or IOException or UnauthorizedAccessException)
             {
@@ -65,8 +65,9 @@ public sealed class ContentLibrary(Database data, DpNotifier notifier, Notifier 
         return false;
     }
 
-    async Task Import(NpgsqlConnection db, int id, string name, string source, string inner, int? image, CancellationToken stop)
+    async Task Import(NpgsqlConnection db, int id, string name, string source, string inner, int? image, bool driver, CancellationToken stop)
     {
+        var drivers = new List<(string Inf, InfFile About)>();
         List<(string Path, string Relative)> list;
         List<WimEdition> editions = [];
         if (image is not null)
@@ -102,8 +103,10 @@ public sealed class ContentLibrary(Database data, DpNotifier notifier, Notifier 
                 }
             }
             files.Add(new(relative, size, [.. chunks]));
+            if (driver && relative.EndsWith(".inf", StringComparison.OrdinalIgnoreCase) && size <= InfFile.MaxBytes && InfFile.Parse(await File.ReadAllBytesAsync(path, stop)) is { } about) drivers.Add((relative, about));
         }
         if (files.Count == 0) throw new ContentException("The source folder has no files.");
+        if (driver && drivers.Count == 0) throw new ContentException("The source folder has no drivers (.inf files). Unpack the download from the manufacturer first.");
         var manifest = new Manifest([.. files]).ToBytes();
         if (manifest.Length > Manifest.MaxBytes) throw new ContentException("The source folder has too many files.");
         Manifest.Parse(manifest);
@@ -118,6 +121,11 @@ public sealed class ContentLibrary(Database data, DpNotifier notifier, Notifier 
                 update package set content_id = c.id from c where package.id = @id
                 """, new { id, number = old.Number + 1, hash, read, count = files.Count, added }, tx);
         if (image is not null) await db.ExecuteAsync("update os_image set editions = @editions::jsonb, boot_index = case when boot_index <= @count then boot_index else 1 end where id = @image", new { image, count = editions.Count, editions = System.Text.Json.JsonSerializer.Serialize(editions, System.Text.Json.JsonSerializerOptions.Web) }, tx);
+        if (driver)
+        {
+            await db.ExecuteAsync("delete from driver where package_id = @id", new { id }, tx);
+            foreach (var (inf, d) in drivers) await db.ExecuteAsync("insert into driver (package_id, inf, class, provider, version, released, architectures, hardware_ids) values (@id, @inf, @Class, @Provider, @Version, @Date, @Architectures, @HardwareIds)", new { id, inf, d.Class, d.Provider, d.Version, d.Date, d.Architectures, d.HardwareIds }, tx);
+        }
         await db.ExecuteAsync("update package set state = 'Ready', read_bytes = @read where id = @id and state = 'Processing'", new { id, read }, tx);
         await tx.CommitAsync(stop);
         await Database.Status(db, "Information", "Content library", old.Manifest == hash ? $"{name} was read again; nothing has changed." : $"{name}: version {old.Number + 1} is ready, {files.Count} files, {Size(read)}, of which {Size(added)} is new.");

@@ -98,6 +98,13 @@ public static class ClientApi
             return Results.Ok(new ContentAccess(ticket, found.Select(f => new ContentLocation(f.Host, f.Port, f.BuiltIn ? null : f.Uid)).ToArray()));
         });
 
+        mp.MapPost("/osd-begin", async (OsdAsk r, HttpContext c, OsdService service) =>
+        {
+            if (!OsdApi.Valid(r)) return Auth.Problem(400, "The request is not valid.");
+            try { return Results.Ok(await service.Begin(r, c.Connection.RemoteIpAddress?.MapToIPv4().ToString() ?? "", c.Device())); }
+            catch (InputException e) { return Auth.Problem(400, e.Message); }
+        });
+
         mp.MapPost("/inventory", async (InventoryReport r, HttpContext c, Database data, CollectionEvaluator collections) =>
         {
             var id = c.Device().Id;

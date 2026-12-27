@@ -2,6 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
@@ -11,6 +12,8 @@
     <Compile Include="../../src/OpenSite.Agent/SoftwareEngine.cs" Link="SoftwareEngine.cs" />
     <Compile Include="../../src/OpenSite.Agent/OsdRunner.cs" Link="OsdRunner.cs" />
     <Compile Include="../../src/OpenSite.Agent/Unattend.cs" Link="Unattend.cs" />
+    <Compile Include="../../src/OpenSite.Agent/Firmware.cs" Link="Firmware.cs" />
+    <Compile Include="../../src/OpenSite.Agent/Native.cs" Link="Native.cs" />
     <None Update="data/*" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../../src/OpenSite.DistributionPoint/OpenSite.DistributionPoint.csproj" />
     <ProjectReference Include="../../src/OpenSite.Server/OpenSite.Server.csproj" />

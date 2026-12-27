@@ -48,15 +48,15 @@ public static class SoftwareCatalog
     {
         var rows = (await db.QueryAsync<Row>("""
             select d.id, d.app_id as "App", d.program_id as "ProgramId", d.uninstall, d.required, d.available_at as "Available", d.deadline, d.any_time as "AnyTime", d.restart, d.quiet, d.run_no as "RunNo",
-                case when s.state in ('Succeeded', 'Restart needed') then s.run_no else 0 end as "DoneRun", g.name as "Program", trim(p.name || ' ' || p.version) as "Package", g.command, g.timeout_minutes as "Timeout", g.success_codes as "Success", g.restart_codes as "Restarts", c.manifest, c.size
+                case when s.state in ('Succeeded', 'Restart needed') then s.run_no else 0 end as "DoneRun", g.name as "Program", trim(p.name || ' ' || p.version) as "Package", g.command, g.timeout_minutes as "Timeout", g.success_codes as "Success", g.restart_codes as "Restarts", c.manifest, c.size, q.name as "Sequence", q.description as "SequenceText", q.erases, q.captures
             from deployment d join collection_member m on m.collection_id = d.collection_id and m.device_id = @device left join deployment_status s on s.deployment_id = d.id and s.device_id = @device
-                left join package_program g on g.id = d.program_id left join package p on p.id = g.package_id left join content c on c.id = p.content_id
-            where d.enabled and d.sequence_id is null order by d.id
+                left join package_program g on g.id = d.program_id left join package p on p.id = g.package_id left join content c on c.id = p.content_id left join task_sequence q on q.id = d.sequence_id
+            where d.enabled and (d.sequence_id is null or d.start <> 'network' and not exists (select 1 from collection_member x join collection y on y.id = x.collection_id and y.protected where x.device_id = @device)) order by d.id
             """, new { device })).ToList();
         var windows = await db.QueryAsync<(int, int, int)>("select w.days, w.start_minute, w.minutes from collection_window w join collection_member m on m.collection_id = w.collection_id where m.device_id = @device order by w.id", new { device });
         return new(await Apps(db, rows.Select(r => r.App).OfType<int>().Distinct().ToArray()), rows.Select(r => new Deployment(r.Id, r.App,
             r.ProgramId is { } id ? new(id, r.Program!, r.Package!, r.Manifest, r.Size ?? 0, r.Command!, r.Timeout!.Value, r.Success!, r.Restarts!) : null,
-            r.Uninstall, r.Required, Utc(r.Available), r.Deadline is { } x ? Utc(x) : null, r.AnyTime, r.Restart, r.Quiet, r.RunNo, r.DoneRun ?? 0)).ToArray(),
+            r.Uninstall, r.Required, Utc(r.Available), r.Deadline is { } x ? Utc(x) : null, r.AnyTime, r.Restart, r.Quiet, r.RunNo, r.DoneRun ?? 0, r.Sequence is { } q ? new(q, r.SequenceText!, r.Erases!.Value, r.Captures!.Value) : null)).ToArray(),
             windows.Select(w => new MaintenanceWindow(w.Item1, w.Item2, w.Item3)).ToArray(), await db.ExecuteScalarAsync<int>("select restart_minutes from client_settings"));
     }
     static DateTimeOffset Utc(DateTime t) => new(DateTime.SpecifyKind(t, DateTimeKind.Utc));
@@ -65,7 +65,7 @@ public static class SoftwareCatalog
     {
         public int Id { get; set; } public int? App { get; set; } public int? ProgramId { get; set; } public bool Uninstall { get; set; } public bool Required { get; set; } public DateTime Available { get; set; } public DateTime? Deadline { get; set; }
         public bool AnyTime { get; set; } public bool Restart { get; set; } public bool Quiet { get; set; } public int RunNo { get; set; } public int? DoneRun { get; set; } public string? Program { get; set; } public string? Package { get; set; }
-        public string? Command { get; set; } public int? Timeout { get; set; } public int[]? Success { get; set; } public int[]? Restarts { get; set; } public string? Manifest { get; set; } public long? Size { get; set; }
+        public string? Command { get; set; } public int? Timeout { get; set; } public int[]? Success { get; set; } public int[]? Restarts { get; set; } public string? Manifest { get; set; } public long? Size { get; set; } public string? Sequence { get; set; } public string? SequenceText { get; set; } public bool? Erases { get; set; } public bool? Captures { get; set; }
     }
 
     /// <summary>The packages with this content that the device's deployments use. Usually one; two packages can hold the same files.</summary>
@@ -73,7 +73,9 @@ public static class SoftwareCatalog
         with recursive mine as (select d.app_id, d.program_id from deployment d join collection_member m on m.collection_id = d.collection_id where m.device_id = @device and d.enabled),
             want(id) as (select app_id from mine where app_id is not null union select x.other from want w join (select app_id, needs_id as other from app_dependency union all select app_id, old_id from app_supersede) x on x.app_id = w.id)
         select p.id from package p join content c on c.id = p.content_id where c.manifest = @manifest and (p.app_type_id in (select t.id from app_type t join want w on w.id = t.app_id)
-            or p.id in (select g.package_id from package_program g join mine on mine.program_id = g.id))
+            or p.id in (select g.package_id from package_program g join mine on mine.program_id = g.id)
+            or exists (select 1 from deployment d join collection_member m on m.collection_id = d.collection_id and m.device_id = @device join task_sequence q on q.id = d.sequence_id where d.enabled and d.start <> 'network' and not q.in_windows
+                and (p.image_id = q.boot_image_id or p.id in (select b.package_id from boot_image_driver b where b.image_id = q.boot_image_id))))
         """, new { device, manifest })).ToArray();
 
     /// <summary>Tells the devices of a collection that they have a new policy. Devices that are off get it at their next check-in.</summary>

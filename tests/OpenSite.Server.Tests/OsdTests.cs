@@ -12,6 +12,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using OpenSite.Agent;
 using OpenSite.Boot;
 using OpenSite.Protocol;
+using OpenSite.Server.Api;
 using Xunit;
 
 namespace OpenSite.Server.Tests;
@@ -287,7 +288,7 @@ public sealed class OsdTests(SiteFixture site) : IClassFixture<SiteFixture>
         {
             await db.ExecuteAsync("create temp table keep as select * from boundary_group_dp; delete from boundary_group_dp");
             Assert.Contains("Win11. Check the distribution", await Says(HttpStatusCode.BadRequest, () => pe.StartRun(new(me, null, deployment, new string('n', 32)))));
-            Assert.Equal(0, await db.ExecuteScalarAsync<int>("select count(*)::int from osd_run"));
+            Assert.Equal(0, await db.ExecuteScalarAsync<int>("select count(*)::int from osd_run where device_id = @device", new { device }));
             await db.ExecuteAsync("insert into boundary_group_dp select * from keep");
         }
 
@@ -378,12 +379,13 @@ public sealed class OsdTests(SiteFixture site) : IClassFixture<SiteFixture>
         var os = await Image(admin, "os", "Win rules", "Pro");
         async Task<string> No(object[] steps, Dictionary<string, string>? secrets = null) => await Refused(await admin.PostAsJsonAsync("/api/task-sequences", new { name = "Bad", bootImageId = boot, steps, secrets = secrets ?? Password }));
         var good = Steps(os);
-        Assert.Contains("exactly one", await No([]));
+        Assert.Contains("no active step", await No([]));
+        Assert.Contains("exactly one", await No([good[0], good[2], good[3]]));
         Assert.Contains("sign in", await No(good, []));
         Assert.Contains("must come before Apply", await No([good[1], good[0], good[2], good[3]]));
         Assert.Contains("before Setup", await No([good[0], good[1], good[3], good[2]]));
         Assert.Contains("after Setup", await No([good[0], good[1], good[2], Step("r", "restart"), good[3]]));
-        Assert.Contains("exactly one", await No([Step("g", "group", children: good, disabled: true)]));
+        Assert.Contains("no active step", await No([Step("g", "group", children: good, disabled: true)]));
         Assert.Contains("same ID", await No([.. good, Step("disk", "restart")]));
         Assert.Contains("sent separately", await No([.. good, Step("j", "join-domain", new() { ["domain"] = "a.b", ["user"] = "u", ["password"] = "secret" })]));
         Assert.Contains("no longer exists", await No([.. good, Step("app", "install-application", new() { ["apps"] = "99999" })]));
@@ -407,5 +409,163 @@ public sealed class OsdTests(SiteFixture site) : IClassFixture<SiteFixture>
         var collection = await Collection(admin, "Too many", [.. ids]);
         Assert.Contains("at most 25", await Refused(await admin.PostAsJsonAsync("/api/osd-deployments", new { sequenceId = sequence, collectionId = collection, required = true, confirmDevices = 26 })));
         await Json(await admin.PostAsJsonAsync("/api/osd-deployments", new { sequenceId = sequence, collectionId = collection, required = false }));
+    }
+
+    static OsdStep One(string type, params (string, string)[] settings) => new(type + Guid.NewGuid().ToString("N")[..6], type, type, Settings: settings.ToDictionary(s => s.Item1, s => s.Item2));
+
+    [Fact]
+    public void The_shape_of_a_sequence_follows_from_its_steps()
+    {
+        OsdStep disk = One("partition-disk"), image = One("apply-image", ("image", "1"), ("index", "1")), setup = One("setup-agent"), app = One("install-application", ("apps", "1")), join = One("join-domain", ("domain", "a.b"), ("user", "u")),
+            prepare = One("prepare-capture"), capture = One("capture-image", ("name", "Gold")), command = One("run-command", ("command", "x")), pe = One("restart", ("target", "winpe")), drivers = One("auto-apply-drivers");
+        SequenceRules.Shape Of(params OsdStep[] s) => SequenceRules.Check(s, [join.Id + "/password"]);
+        string No(params OsdStep[] s) => Assert.Throws<InputException>(() => Of(s)).Message;
+        Assert.Equal(new(true, false, false), Of(command, disk, image, drivers, setup, join));
+        Assert.Equal(new(true, false, true), Of(disk, image, setup, join, app, prepare, command, capture));
+        Assert.Equal(new(false, true, true), Of(command, app, prepare, capture)); // a computer that is already set up
+        Assert.Equal(new(false, true, true), Of(pe, capture));
+        Assert.Equal(new(false, false, true), Of(command, capture));
+        Assert.Equal(new(false, true, false), Of(command, app));
+        Assert.Contains("Prepare for Capture", No(disk, image, setup, join, capture));
+        Assert.Contains("must not be running", No(app, capture));
+        Assert.Contains("must follow", No(app, prepare));
+        Assert.Contains("needs Windows", No(prepare, capture, app));
+        Assert.Contains("only works in Windows PE", No(disk, image, setup, join, prepare, drivers, capture));
+        Assert.Contains("after Apply", No(disk, drivers, image, setup, join));
+        Assert.Contains("must come after Setup", No(disk, image, prepare, setup, join, capture));
+        Assert.Contains("exactly one", No(image, setup, join));
+    }
+
+    async Task<(FakeDevice Device, int Id)> Enrolled(string name)
+    {
+        var token = Guid.NewGuid().ToString("N");
+        await using var db = await site.Sql();
+        await db.ExecuteAsync("insert into enrollment_token (name, token_hash, created_by, expires_at) values ('test', @h, 'test', now() + interval '1 day')", new { h = SHA256.HashData(Encoding.UTF8.GetBytes(token)) });
+        var d = await FakeDevice.Enroll(site, token, name);
+        return (d, await db.ExecuteScalarAsync<int>("select id from device where uid = @DeviceId", new { d.Enrolled.DeviceId }));
+    }
+
+    [Fact]
+    public async Task An_enrolled_computer_starts_from_windows_and_sends_an_image()
+    {
+        using var admin = await site.SignIn();
+        var boot = await Image(admin, "boot", "PE capture", "Windows PE");
+        var (device, id) = await Enrolled("REFERENCE");
+        using var _ = device;
+        var (other, _) = await Enrolled("OTHER");
+        using var __ = other;
+        var collection = await Collection(admin, "Reference computers", id);
+        var sequence = await Id(admin.PostAsJsonAsync("/api/task-sequences", new { name = "Capture it", bootImageId = boot, steps = new[] { Step("say", "run-command", new() { ["command"] = "echo %Secret%" }), Step("prep", "prepare-capture"), Step("cap", "capture-image", new() { ["name"] = "Gold / image" }) } }));
+
+        // Variables: the device wins over the collection; hidden ones stay hidden
+        await Json(await admin.PutAsJsonAsync($"/api/collections/{collection}/variables", new { items = new object[] { new { name = "Office", value = "Paris", hidden = false }, new { name = "Secret", value = "hush hush", hidden = true } } }));
+        await Json(await admin.PutAsJsonAsync($"/api/devices/{id}/variables", new { items = new[] { new { name = "office", value = "Rome", hidden = false } } }));
+        Assert.DoesNotContain("hush", await admin.GetStringAsync($"/api/collections/{collection}/variables"));
+        await Json(await admin.PutAsJsonAsync($"/api/collections/{collection}/variables", new { items = new object[] { new { name = "Office", value = "Paris", hidden = false }, new { name = "Secret", value = (string?)null, hidden = true } } })); // kept
+        await Refused(await admin.PutAsJsonAsync($"/api/collections/{collection}/variables", new { items = new[] { new { name = "Secret", value = (string?)null, hidden = false } } }));
+        Assert.Contains("set by the task", await Refused(await admin.PutAsJsonAsync($"/api/devices/{id}/variables", new { items = new[] { new { name = "osdrive", value = "C:", hidden = false } } })));
+
+        // It resets the computer, so that has to be confirmed as well
+        Assert.Contains("reset and capture 1", await Refused(await admin.PostAsJsonAsync("/api/osd-deployments", new { sequenceId = sequence, collectionId = collection, required = true }), HttpStatusCode.Conflict));
+        var deployment = await Id(admin.PostAsJsonAsync("/api/osd-deployments", new { sequenceId = sequence, collectionId = collection, required = true, anyTime = true, confirmDevices = 1 }));
+        var offered = Assert.Single((await device.CheckIn()).Software!.Deployments);
+        Assert.Equal((deployment, "Capture it", false), (offered.Id, offered.Sequence!.Name, offered.Sequence.Erases));
+        Assert.Empty((await other.CheckIn()).Software!.Deployments);
+        var me = Pc("02:00:00:00:00:51");
+        using var pe = Pe();
+        Assert.Empty((await pe.Offers(new(me with { HardwareId = (await admin.GetFromJsonAsync<JsonElement>("/api/devices")).EnumerateArray().Single(d => d.GetProperty("id").GetInt32() == id).TryGetProperty("hardwareId", out var h) ? h.GetString() : null }, null, deployment))).Items); // not in Windows PE
+
+        await Says(HttpStatusCode.BadRequest, () => other.Client.BeginRun(new(me, null, deployment, new string('n', 32))));
+        var nonce = Guid.NewGuid().ToString("N");
+        var begin = await device.Client.BeginRun(new(me, null, deployment, nonce));
+        var job = Trust.OpenJob(begin.Start!.Job, device.Authority, nonce);
+        Assert.Equal("Rome", job.Variables!.Single(v => v.Name.Equals("office", StringComparison.OrdinalIgnoreCase)).Value);
+        Assert.Equal(new("Secret", "hush hush", true), job.Variables!.Single(v => v.Name == "Secret"));
+        Assert.Equal(boot, job.Boot!.Image.Id);
+        await Says(HttpStatusCode.BadRequest, () => device.Client.BeginRun(new(me, null, deployment, nonce))); // it is running
+
+        using var run = Pe(begin.Start.Secret);
+        Assert.NotEmpty((await run.Locate(job.Boot.Image.Manifest)).Locations);
+        var image = FakeWim(700_000, "Windows 11");
+        Assert.Equal(0, await run.Upload(0, ReadOnlyMemory<byte>.Empty));
+        Assert.Equal(300_000, await run.Upload(0, image.AsMemory(0, 300_000)));
+        Assert.Equal(300_000, await run.Upload(0, image.AsMemory(0, 300_000))); // sent twice after an interruption
+        Assert.Equal(image.Length, await run.Upload(300_000, image.AsMemory(300_000)));
+        using (var again = Pe(begin.Start.Secret)) await again.Captured(new("Gold / image", Convert.ToHexStringLower(SHA256.HashData(image)), image.Length));
+        await run.Progress(new("Succeeded", 3, 3, "Finished", null, ""));
+        await Says(HttpStatusCode.Unauthorized, () => run.Upload(0, ReadOnlyMemory<byte>.Empty));
+        await using var db = await site.Sql();
+        for (var i = 0; i < 100 && await db.ExecuteScalarAsync<string>("select p.state from package p join os_image o on o.id = p.image_id where o.name = 'Gold  image'") != "Ready"; i++) await Task.Delay(200);
+        var made = (await admin.GetFromJsonAsync<JsonElement>("/api/images/os")).EnumerateArray().Single(i => i.GetProperty("name").GetString() == "Gold  image");
+        Assert.Equal(("Ready", image.Length), (made.GetProperty("status").GetString(), made.GetProperty("size").GetInt64()));
+        Assert.Equal(1, (await device.CheckIn()).Software!.Deployments.Single().DoneRun); // and does not run twice
+        await Says(HttpStatusCode.BadRequest, () => device.Client.BeginRun(new(me, null, deployment, nonce)));
+
+        // A deployed sequence cannot start to erase computers without a new confirmation
+        var os = await Image(admin, "os", "Win sneaky", "Pro");
+        Assert.Contains("Delete its deployments", await Refused(await admin.PutAsJsonAsync($"/api/task-sequences/{sequence}", new { name = "Capture it", bootImageId = boot, steps = Steps(os), secrets = Password }), HttpStatusCode.Conflict));
+    }
+
+    [Fact]
+    public async Task Installing_again_from_windows_hands_out_windows_pe()
+    {
+        using var admin = await site.SignIn();
+        var boot = await Image(admin, "boot", "PE again", "Windows PE");
+        var os = await Image(admin, "os", "Win again", "Pro");
+        var sequence = await Id(admin.PostAsJsonAsync("/api/task-sequences", new { name = "Again", bootImageId = boot, steps = Steps(os), secrets = Password }));
+        var (device, id) = await Enrolled("AGAIN");
+        using var _ = device;
+        var collection = await Collection(admin, "Again", id);
+        await Refused(await admin.PostAsJsonAsync("/api/osd-deployments", new { sequenceId = sequence, collectionId = collection, required = true, start = "windows" }), HttpStatusCode.Conflict);
+        var deployment = await Id(admin.PostAsJsonAsync("/api/osd-deployments", new { sequenceId = sequence, collectionId = collection, required = true, start = "windows", confirmDevices = 1 }));
+        Assert.True((await device.CheckIn()).Software!.Deployments.Single().Sequence!.Erases);
+        await using var db = await site.Sql();
+        var me = Pc("02:00:00:00:00:61", await db.ExecuteScalarAsync<string>("select hardware_id from device where id = @id", new { id }));
+        var begin = await device.Client.BeginRun(new(me, null, deployment, new string('n', 32)));
+        Assert.Null(begin.Start);
+        Assert.NotEmpty((await device.Client.Locate(begin.Boot!.Image.Manifest)).Locations);
+        await Says(HttpStatusCode.BadRequest, () => device.Client.BeginRun(new(me with { Architecture = "arm64" }, null, deployment, new string('n', 32))));
+        // Without having been chosen in Windows it is not offered to network boot
+        using var pe = Pe();
+        Assert.Empty((await pe.Offers(new(me, null))).Items);
+        Assert.Empty((await pe.Offers(new(me, null, deployment))).Items);
+        // The key replaces the password, for this deployment and once
+        await db.ExecuteAsync("update osd_settings set password = '\\x00'");
+        try
+        {
+            Assert.True((await pe.Offers(new(me, null))).PasswordNeeded);
+            Assert.Equal(deployment, Assert.Single((await pe.Offers(new(me, null, deployment, null, begin.Key))).Items).Deployment);
+            Assert.True((await pe.Offers(new(me, null, deployment + 1, null, begin.Key))).PasswordNeeded);
+            Assert.NotNull((await pe.StartRun(new(me, null, deployment, new string('n', 32), begin.Key))).Job);
+            Assert.True((await pe.Offers(new(me, null, deployment, null, begin.Key))).PasswordNeeded);
+        }
+        finally { await db.ExecuteAsync("update osd_settings set password = null"); }
+        var safe = await Collection(admin, "Again safe", id);
+        await Json(await admin.PutAsJsonAsync($"/api/collections/{safe}/protected", new { @protected = true }));
+        Assert.Empty((await device.CheckIn()).Software!.Deployments);
+    }
+
+    [Fact]
+    public void The_firmware_entry_of_the_newest_windows_is_found()
+    {
+        static byte[] Entry(string name, byte on = 1) => [on, 0, 0, 0, 4, 0, .. Encoding.Unicode.GetBytes(name + "\0"), 0x7f, 0xff, 4, 0];
+        var all = new Dictionary<string, byte[]> { ["BootOrder"] = [1, 0, 0x2a, 0, 9, 0, 3, 0], ["Boot0001"] = Entry("USB stick"), ["Boot002A"] = Entry("Windows Boot Manager", 0), ["Boot0009"] = Entry("Windows Boot Manager"), ["Boot0003"] = Entry("Windows Boot Manager") };
+        Assert.Equal((ushort)9, OpenSite.Agent.Firmware.WindowsEntry(all.GetValueOrDefault));
+        all["BootCurrent"] = [3, 0];
+        Assert.Equal((ushort)3, OpenSite.Agent.Firmware.WindowsEntry(all.GetValueOrDefault));
+        all["BootCurrent"] = [1, 0];
+        Assert.Equal((ushort)9, OpenSite.Agent.Firmware.WindowsEntry(all.GetValueOrDefault));
+        all["BootOrder"] = [1, 0, 7, 0];
+        Assert.Null(OpenSite.Agent.Firmware.WindowsEntry(all.GetValueOrDefault));
+        Assert.Null(OpenSite.Agent.Firmware.WindowsEntry(_ => null));
+        all["Boot4F53"] = Entry("Windows Boot Manager");
+        Assert.Equal((ushort)0x4F53, OpenSite.Agent.Firmware.WindowsEntry(all.GetValueOrDefault));
+        // The one that the engine makes has the same form
+        var own = OpenSite.Agent.Firmware.Entry(1, 2048, 532480, new("71BD8055-DD17-4011-A00B-08069193622F"));
+        Assert.Equal((ushort)1, OpenSite.Agent.Firmware.WindowsEntry(n => n == "BootOrder" ? [1, 0] : own));
+        var path = own.AsSpan(6 + 42);
+        Assert.Equal(own.Length - 48, own[4] | own[5] << 8);
+        Assert.Equal("04012A0001000000000800000000000000200800000000005580BD7117DD1140A00B08069193622F0202", Convert.ToHexString(path[..42]));
+        Assert.Equal((4 + 66, "7FFF0400"), (path[44] | path[45] << 8, Convert.ToHexString(path[^4..])));
     }
 }

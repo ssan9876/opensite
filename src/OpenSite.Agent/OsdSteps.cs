@@ -29,6 +29,9 @@ sealed partial class OsdSteps(Func<OsdRunner> runner, Func<SiteClient> connect, 
     string Work => Folder(R.State);
     string Drive => R["OSDrive"] ?? throw new StepException("No disk has been prepared yet.");
 
+    /// <summary>Also used before there is a run, by a computer that starts one from Windows.</summary>
+    public static Task<int> Execute(string command, string folder, Action<string> log, Action<string>? line, CancellationToken stop) => new OsdSteps(null!, null!, log, (_, _) => { }, () => { }).Run(command, folder, TimeSpan.FromMinutes(10), line, stop);
+
     public Task<bool> Detect(DetectionRule r, CancellationToken stop) { PrivateFiles.CreateFolder(Work); return new Machine(Work).Detect(r, stop); }
 
     public async Task<StepEnd> Act(OsdStep s, CancellationToken stop)
@@ -56,9 +59,22 @@ sealed partial class OsdSteps(Func<OsdRunner> runner, Func<SiteClient> connect, 
                 finally { File.Delete(file); }
             }
             case StepTypes.Variable: R[s.Get("variable")] = Get("value"); log($"{s.Get("variable")} = {Get("value")}"); return StepEnd.Done;
-            case StepTypes.Restart: return StepEnd.Restart;
+            case StepTypes.Restart: if (s.Get("target") == "winpe") { await Stage(stop); await Stager.Arm(stop); } return StepEnd.Restart;
+            case StepTypes.Prepare: await Prepare(stop); return StepEnd.Restart;
+            case StepTypes.Capture: await Capture(Get("name"), s.Get("force") == "true", stop); return StepEnd.Done;
             case StepTypes.Partition: await Partition(s.Get("disk"), stop); return StepEnd.Done;
             case StepTypes.Image: await Apply(int.Parse(s.Get("image")), int.Parse(s.Get("index")), stop); return StepEnd.Done;
+            case StepTypes.Drivers: { var p = Package(s); await AddDrivers(new(p, [""]), stop); return StepEnd.Done; }
+            case StepTypes.AutoDrivers: await AutoDrivers(stop); return StepEnd.Done;
+            case StepTypes.Content:
+            {
+                var p = Package(s);
+                var to = Get("folder") is { Length: > 0 } folder ? Environment.ExpandEnvironmentVariables(folder) : Path.Combine(Work, "content", p.Id.ToString());
+                if (!Path.IsPathFullyQualified(to)) throw new StepException($"{to} is not a full path.");
+                await Download(p.Name, p.Manifest, to, stop);
+                if (s.Get("variable") is { Length: > 0 } name) { R[name] = to; log($"{name} = {to}"); }
+                return StepEnd.Done;
+            }
             case StepTypes.Settings:
                 foreach (var k in new[] { "computerName", "owner", "organization", "timeZone", "language", "keyboard" }) R["Setup_" + k] = Get(k);
                 R["Setup_step"] = s.Id;
@@ -115,6 +131,7 @@ sealed partial class OsdSteps(Func<OsdRunner> runner, Func<SiteClient> connect, 
 
     async Task Partition(string wanted, CancellationToken stop)
     {
+        if (R.State.Site.Resume is not null) throw new StepException("The disk is not erased after the sequence was in Windows.");
         Native.GetFirmwareType(out var firmware);
         if (firmware != 2) throw new StepException("This computer started in legacy BIOS mode. Switch its firmware to UEFI.");
         var disks = InventoryCollector.Disks().Select(d => (Number: (int)d["number"]!, Size: (double?)d["sizeGB"] ?? 0, Bus: (string)d["bus"]!, Model: (string)d["model"]!)).ToList();
@@ -157,7 +174,39 @@ sealed partial class OsdSteps(Func<OsdRunner> runner, Func<SiteClient> connect, 
         R["ImageArchitecture"] = image.Architecture;
     }
 
-    async Task Download(string name, string manifest, string folder, CancellationToken stop)
+    OsdPackage Package(OsdStep s) => R.State.Job.Packages?.FirstOrDefault(p => p.Id.ToString() == s.Get("package")) ?? throw new StepException("The package of this step is missing.");
+
+    async Task AutoDrivers(CancellationToken stop)
+    {
+        var ids = Devices.HardwareIds();
+        OsdDrivers found;
+        using (var site = connect()) found = await site.Drivers(new(R["Manufacturer"] ?? "", R["Model"] ?? "", R["ImageArchitecture"] ?? "x64", ids), stop);
+        log($"This computer has {ids.Length} hardware IDs. The site has {(found.Sets.Length == 0 ? "no drivers for them" : "drivers in " + string.Join(", ", found.Sets.Select(x => x.Package.Name)))}.");
+        foreach (var set in found.Sets) await AddDrivers(set, stop);
+    }
+
+    [GeneratedRegex("success", RegexOptions.IgnoreCase)] private static partial Regex Success();
+
+    async Task AddDrivers(OsdDriverSet set, CancellationToken stop)
+    {
+        if (!Directory.Exists(Path.Combine(Drive + "\\", "Windows", "System32"))) throw new StepException("There is no Windows on the disk yet.");
+        var folder = Path.Combine(Drive + "\\", FolderName, $"drivers-{set.Package.Id}");
+        await Download(set.Package.Name, set.Package.Manifest, folder, stop, set.Folders);
+        progress(null, $"Adding {set.Package.Name}");
+        foreach (var f in set.Folders)
+        {
+            var (good, from) = (0, Path.Combine([folder, .. f.Split('/')]));
+            var command = $"dism.exe /English /Image:{Drive}\\ /Add-Driver \"/Driver:{from.TrimEnd('\\')}\" /Recurse";
+            log("> " + command);
+            var code = await Run(command, Work, TimeSpan.FromMinutes(60), line => { if (line.Contains(".inf", StringComparison.OrdinalIgnoreCase) && Success().IsMatch(line)) good++; }, stop);
+            // Packages often also hold drivers for other kinds of Windows, which DISM counts as errors
+            if (code != 0 && good == 0) throw new StepException($"No driver of {set.Package.Name} could be added. DISM ended with code {code}.");
+            log(code == 0 ? $"Drivers added: {good}." : $"Drivers added: {good}. DISM ended with code {code} because of others that do not fit this Windows.");
+        }
+        Directory.Delete(folder, true);
+    }
+
+    async Task Download(string name, string manifest, string folder, CancellationToken stop, string[]? only = null)
     {
         var done = new HashSet<(string, long)>();
         var shown = -1L;
@@ -173,7 +222,7 @@ sealed partial class OsdSteps(Func<OsdRunner> runner, Func<SiteClient> connect, 
                     {
                         log($"Downloading {name} from {at.Host}:{at.Port}.");
                         using var from = Open(access, at);
-                        await ContentDownload.ToFolder(from, manifest, folder, done, (have, total) => { var p = total == 0 ? 50 : have * 50 / total; if (Interlocked.Exchange(ref shown, p) != p) progress((int)p, $"Downloading {name}"); }, stop);
+                        await ContentDownload.ToFolder(from, manifest, folder, done, (have, total) => { var p = total == 0 ? 50 : have * 50 / total; if (Interlocked.Exchange(ref shown, p) != p) progress((int)p, $"Downloading {name}"); }, stop, only);
                         return;
                     }
                     catch (Exception e) when (!stop.IsCancellationRequested) { last = e; log($"That did not work: {e.GetBaseException().Message}"); }
@@ -186,6 +235,113 @@ sealed partial class OsdSteps(Func<OsdRunner> runner, Func<SiteClient> connect, 
 
     X509Certificate2 Authority => field ??= X509CertificateLoader.LoadCertificate(R.State.Site.Authority);
     SiteClient Open(ContentAccess access, ContentLocation at) => SiteClient.ForContent(at, Authority, null, access.Ticket, at.DpId is null ? R.State.Address : null);
+
+    // ---- Back into Windows PE, and capturing ----
+
+    OsdStage Stager => new((name, manifest, folder, only, stop) => Download(name, manifest, folder, stop, only), async (command, line, stop) => { log("> " + command); return await Run(command, Work, TimeSpan.FromMinutes(10), line, stop); }, log);
+
+    Task Stage(CancellationToken stop) => Stager.Prepare(R.State.Job.Boot ?? throw new StepException("The site sent no boot image for this sequence."), R.State.Site with { Resume = R.State.Job.Run, Addresses = [.. R.State.Site.Addresses.Append(R.State.Address).OfType<string>().Distinct()] }, stop);
+
+    const string SetupState = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Setup\State", Sealed = "IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE";
+
+    async Task Prepare(CancellationToken stop)
+    {
+        await Stage(stop); // first, because the network may be gone after sysprep
+        if (MiniWindows) log("This is Windows PE on a disk, so there is nothing to generalize.");
+        else
+        {
+            var sysprep = Path.Combine(System32, "Sysprep");
+            log("Sysprep removes what belongs to this one computer. This takes a few minutes.");
+            var code = await Run($"\"{Path.Combine(sysprep, "sysprep.exe")}\" /generalize /oobe /quit /quiet", Work, TimeSpan.FromMinutes(60), null, stop);
+            using var k = Registry.LocalMachine.OpenSubKey(SetupState);
+            if (code != 0 || k?.GetValue("ImageState") as string != Sealed)
+            {
+                var errors = Path.Combine(sysprep, "Panther", "setuperr.log");
+                if (File.Exists(errors)) foreach (var line in (await File.ReadAllLinesAsync(errors, stop)).TakeLast(15)) log("   " + line);
+                throw new StepException($"Sysprep did not finish (code {code}). The log above usually names the app that prevents it.");
+            }
+        }
+        await Stager.Arm(stop);
+    }
+
+    /// <summary>The drive with the Windows to capture. Only one may qualify, so that nobody gets the wrong image.</summary>
+    string Installed()
+    {
+        if (R["OSDrive"] is { Length: > 0 } d) return d;
+        var all = DriveInfo.GetDrives().Where(v => v.DriveType == DriveType.Fixed && v.Name[..2] != SystemDrive && v.IsReady && File.Exists(Path.Combine(v.Name, "Windows", "System32", "ntoskrnl.exe"))).Select(v => v.Name[..2]).ToList();
+        if (all.Count != 1) throw new StepException(all.Count == 0 ? "No Windows was found on the disks of this computer. An encrypted disk cannot be read here." : $"Several Windows installations were found: {string.Join(", ", all)}.");
+        R["OSDrive"] = all[0]; // from now on the state is kept there
+        return all[0];
+    }
+
+    /// <summary>Works on a registry file of the Windows on the disk.</summary>
+    async Task Offline(string drive, string file, Action<RegistryKey> work, CancellationToken stop)
+    {
+        await Must($"reg.exe load HKLM\\OpenSiteOffline \"{Path.Combine(drive + "\\", "Windows", "System32", "config", file)}\"", stop);
+        try { using var k = Registry.LocalMachine.OpenSubKey("OpenSiteOffline", true)!; work(k); }
+        finally { GC.Collect(); GC.WaitForPendingFinalizers(); await Must("reg.exe unload HKLM\\OpenSiteOffline", stop); } // open keys would prevent this
+    }
+
+    async Task Capture(string name, bool force, CancellationToken stop)
+    {
+        if (!FromMemory) throw new StepException("This step only works in Windows PE.");
+        var drive = Installed();
+        var state = "";
+        await Offline(drive, "SOFTWARE", k => { using var s = k.OpenSubKey(SetupState["SOFTWARE\\".Length..]); state = s?.GetValue("ImageState") as string ?? "unknown"; }, stop);
+        if (state != Sealed)
+        {
+            if (!force) throw new StepException($"This Windows was not prepared with Sysprep (its state is {state}), so copies of it would clash with each other.");
+            log($"This Windows was not prepared with Sysprep. Its state is {state}.");
+        }
+        // The image must not contain this computer's agent. New computers get their own.
+        await Offline(drive, "SYSTEM", k => { foreach (var set in k.GetSubKeyNames().Where(n => n.StartsWith("ControlSet", StringComparison.OrdinalIgnoreCase))) k.DeleteSubKeyTree($@"{set}\Services\OpenSiteAgent", false); }, stop);
+        await Offline(drive, "SOFTWARE", k => { using var run = k.OpenSubKey(@"Microsoft\Windows\CurrentVersion\Run", true); run?.DeleteValue("OpenSite Software Center", false); }, stop);
+        if (Directory.Exists(AgentFolder(drive))) Directory.Delete(AgentFolder(drive), true);
+
+        var folder = Path.Combine(drive + "\\", FolderName, "capture");
+        PrivateFiles.CreateFolder(folder);
+        var (file, list) = (Path.Combine(folder, "image.wim"), Path.Combine(folder, "exclude.ini"));
+        File.Delete(file);
+        await File.WriteAllTextAsync(list, $"[ExclusionList]\r\n\\$ntfs.log\r\n\\hiberfil.sys\r\n\\pagefile.sys\r\n\\swapfile.sys\r\n\\System Volume Information\r\n\\RECYCLER\r\n\\$Recycle.Bin\r\n\\Windows\\CSC\r\n\\{FolderName}\r\n\r\n[CompressionExclusionList]\r\n*.mp3\r\n*.zip\r\n*.cab\r\n*.wim\r\n", stop);
+        progress(0, "Capturing");
+        await Must($"dism.exe /English /Capture-Image \"/ImageFile:{file}\" /CaptureDir:{drive}\\ \"/Name:{name.Replace("\"", "")}\" /Compress:max \"/ConfigFile:{list}\" \"/ScratchDir:{folder}\"", stop, line => { if (Percent().Match(line) is { Success: true } m) progress(int.Parse(m.Groups[1].Value) * 6 / 10, "Capturing"); }, 600);
+
+        // Sent in parts, so that a short interruption costs one part and not everything
+        await using var f = new FileStream(file, FileMode.Open, FileAccess.Read);
+        log($"The image has {f.Length >> 20} MB. Sending it to the site.");
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var part = new byte[16 << 20];
+        long hashed = 0;
+        for (var (at, failures) = (-1L, 0); at < f.Length;)
+            try
+            {
+                using var site = connect();
+                if (at < 0) at = await site.Upload(0, ReadOnlyMemory<byte>.Empty, stop);
+                while (at < f.Length)
+                {
+                    f.Position = at;
+                    var n = await f.ReadAtLeastAsync(part, part.Length, false, stop);
+                    var next = await site.Upload(at, part.AsMemory(0, n), stop);
+                    if (next > f.Length) throw new StepException("The site has another file for this run.");
+                    if (at == hashed && next == at + n) { hash.AppendData(part, 0, n); hashed = next; }
+                    (at, failures) = (next, 0);
+                    progress(60 + (int)(at * 40 / f.Length), "Sending the image");
+                }
+            }
+            catch (Exception e) when (!stop.IsCancellationRequested && e is not StepException and not SiteException { Status: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.BadRequest })
+            {
+                if (++failures == 20) throw new StepException("The image could not be sent. " + (e is SiteException ? e : e.GetBaseException()).Message);
+                log("Sending did not work yet: " + (e is SiteException ? e : e.GetBaseException()).Message);
+                at = -1;
+                await Task.Delay(TimeSpan.FromSeconds(Math.Min(60, 5 * failures)), stop);
+            }
+        if (hashed != f.Length) { f.Position = hashed; for (int n; (n = await f.ReadAsync(part, stop)) > 0;) hash.AppendData(part, 0, n); }
+        progress(100, "The site checks the image");
+        using (var site = connect()) await site.Captured(new(name, Convert.ToHexStringLower(hash.GetHashAndReset()), f.Length), stop);
+        log($"The site has the image {name}. Distribute it before you use it.");
+        f.Close();
+        Directory.Delete(folder, true);
+    }
 
     // ---- Windows Setup and the agent ----
 

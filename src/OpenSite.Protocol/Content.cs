@@ -277,16 +277,17 @@ public static class ContentDownload
 
     /// <summary>
     /// Downloads straight into the final files, without keeping the parts as well. Meant for large images on an empty disk.
-    /// Done holds the parts that are finished, so that another server can continue.
+    /// Done holds the parts that are finished, so that another server can continue. Only names the folders to take; null means all.
     /// </summary>
-    public static async Task ToFolder(IContentSource source, string manifest, string folder, HashSet<(string, long)> done, Action<long, long> progress, CancellationToken ct)
+    public static async Task ToFolder(IContentSource source, string manifest, string folder, HashSet<(string, long)> done, Action<long, long> progress, CancellationToken ct, string[]? only = null)
     {
         byte[] data;
         await using (var s = await source.OpenManifest(manifest, ct)) data = await Read(s, Manifest.MaxBytes, null, ct);
         if (ChunkStore.Hash(data) != manifest) throw new InvalidDataException("The content list was damaged or altered on the way.");
         var m = Manifest.Parse(data);
-        long have = 0, total = m.Size;
-        foreach (var f in m.Files)
+        var files = m.Files.Where(f => only is null || only.Any(o => InFolder(f.Path, o))).ToList();
+        long have = 0, total = files.Sum(f => f.Size);
+        foreach (var f in files)
         {
             var path = Path.Combine([folder, .. f.Path.Split('/')]);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -310,6 +311,9 @@ public static class ContentDownload
             });
         }
     }
+
+    /// <summary>An empty folder name stands for everything.</summary>
+    public static bool InFolder(string path, string folder) => folder.Length == 0 || path.StartsWith(folder + "/", StringComparison.OrdinalIgnoreCase);
 
     public static (long Free, long Total)? FreeSpace(string folder)
     {

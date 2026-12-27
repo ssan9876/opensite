@@ -1,7 +1,7 @@
 # SCCM-style endpoint management platform: build plan
 
 Working name: **OpenSite** (placeholder; rename any time before Phase 1).
-Status, 2026-12-25: Phases 1 to 5 built; see the status sections below. **Installing a real Windows image is still to be tested**, which also leaves Phases 0 and 5 not fully proven.
+Status, 2026-12-26: Phases 1 to 6 built; see the status sections below. **Installing a real Windows image is still to be tested**, which also leaves Phases 0, 5 and 6 not fully proven.
 
 ## 1. What we are building
 
@@ -236,6 +236,26 @@ The "done when" of this phase is **not met yet**. Still open:
 - Needs the Windows ISO and the x64 PC: a real Windows image, the answer file and first-run pages, the administrator password, joining a domain, reading a real ISO, real network cards.
 - Not tested: a server in another subnet with DHCP forwarding, PXE on a Windows server, a PC that trusts only Microsoft's 2023 certificate.
 - Moved to Phase 6: free editing of steps, driver packages, capture, USB media, variables per device and collection, starting from a running Windows, a progress window in the installed Windows.
+
+### Phase 6 status (2026-12-26)
+
+Built: the full task sequence editor with groups, conditions and variables; driver packages, matched by model or by device, also for Windows PE; boot media for USB
+sticks and virtual machines; capturing images, with a wizard for reference computers; starting from the installed Windows; variables per device and collection.
+
+Tested in the emulated lab, with **Windows PE on the disk as a stand-in for Windows**:
+- Network boot, Secure Boot on: a computer was installed with an application, captured, erased and installed again from the captured image, with no input except a reset
+  between the two. In an earlier run without Secure Boot its network card had no driver in Windows PE, and got one from a driver package.
+- Boot media made by the site, attached as a USB disk that stayed in and came first in the boot order, Secure Boot on: installed, then installed again from the
+  running system without network boot, with a boot password set. This found a fault, now fixed: the computer started from the stick again instead of from its disk.
+- The browser test with real Linux and Windows distribution points, 98 unit and integration tests, and an upgrade from Phase 5 on Ubuntu.
+
+Seen once and not explained: a network boot download stopped halfway on the emulated virtio card. The firmware's watchdog restarted the computer after 5 minutes, and then it worked.
+Not tested: boot media as a CD, and BitLocker suspension when starting from Windows.
+
+The "done when" is met only with the stand-in, **not with a real Windows**. Still open, besides the open points of Phase 5:
+- Needs the Windows ISO and the x64 PC: Sysprep, capturing and starting a real Windows, BitLocker, drivers of a real computer, and a real USB stick.
+- Moved to Phase 7: a progress window in the installed Windows, which can only be tested there.
+- Not built: steps for BitLocker and network settings, WMI conditions, older versions of images, building images on a Windows server.
 
 ### Software updates later
 WSUS only runs on Windows. The likely design is agents scanning with the Windows Update

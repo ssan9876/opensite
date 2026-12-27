@@ -1,6 +1,6 @@
-# Installing Windows from the network
+# Installing and capturing Windows
 
-A computer starts from the network, gets Windows PE, and a **task sequence** erases its disk, installs Windows, the agent and applications.
+A computer starts Windows PE from the network, from a USB stick or from its installed Windows. A **task sequence** then erases its disk and installs Windows, drivers, the agent and applications. Another one can capture a finished computer as a new image.
 
 > **Status:** tested from PXE to managed device in an emulated lab, with Secure Boot on, using a small stand-in instead of a real Windows image.
 > A real Windows image, joining a domain and real hardware are **not tested yet**. Try it on a computer that you can afford to erase.
@@ -18,7 +18,7 @@ A computer starts from the network, gets Windows PE, and a **task sequence** era
    whether it is ready. The server must be in the same subnet as the computers, or the router must forward DHCP requests to it.
 2. **Software Library > Boot Images > Add Boot Image**, and **Operating System Images > Add Operating System Image**. Distribute both to that server.
    The files are never changed; OpenSite adds its own part when a computer starts.
-3. **Task Sequences > Create Task Sequence.** Choose the image and edition, computer name, administrator password, domain and applications.
+3. **Task Sequences > Create Task Sequence.** Choose the image and edition, computer name, administrator password, domain and applications. **Edit** opens the full editor.
 4. Make the computer known: it is, if it has the agent. For a new one use **Devices > Import Computer** with its network address (MAC).
    Put it in a collection.
 5. **Deploy** the task sequence to the collection, then start the computer from the network (often F12).
@@ -31,9 +31,39 @@ A computer starts from the network, gets Windows PE, and a **task sequence** era
 
 To install a computer again, choose **Devices > Allow Deployment Again**. This also stops a run that hangs.
 
+## The task sequence editor
+
+Steps run from top to bottom. Add them from the list, and drag them or use **Move Up** and **Move Down** to change the order. Ctrl+C, Ctrl+V, Delete and Ctrl with the arrow keys work as well.
+On the **Options** tab a step or a whole group can be switched off, may fail without stopping the sequence, or gets a condition: variables, files, registry values,
+installed products or a script, combined with all, any or none. The site checks the order when you save and says what is wrong.
+
+**Variables** go into settings as `%Name%`. The sequence knows `Model`, `Manufacturer`, `SerialNumber`, `ComputerName`, `MacAddress`, `Architecture`, `OSDrive` and `InWinPE`.
+Your own come from the step Set Variable, or from **Device Variables** and **Collection Variables**. A step wins over the device, and the device over its collections. Hidden values stay out of logs.
+
+## Drivers
+
+1. Download the maker's driver package for administrators and extract it, so that there are `.inf` files.
+2. **Driver Packages > Create Driver Package.** Enter the models as Windows reports them, such as `Latitude 54*`. Distribute it.
+3. The step **Auto Apply Drivers** gives each model its package. Without a match it takes the drivers that fit the devices in the computer.
+4. If Windows PE itself lacks a network or disk driver, choose the package under **Boot Images > Drivers**.
+
+## Starting without network boot
+
+- **Boot Images > Create Boot Media** makes one file that is both a CD image for virtual machines and an image for a USB stick (write it with a tool such as Rufus in DD mode).
+  It contains no passwords. The computer still needs a wired connection to the site.
+- **From the installed Windows:** choose *Start from* when you deploy. The agent downloads Windows PE and restarts into it once. Users see available ones in Software Center, with a warning.
+  Required ones respect maintenance windows and announce the restart. BitLocker is suspended for that one start.
+
+## Capturing an image
+
+1. **Create Task Sequence > Build a reference computer and capture it** installs Windows and your applications on a computer or virtual machine and captures it at the end.
+   *Capture a computer that is already set up* takes one with the agent as it is; deploy it to that computer only.
+2. Sysprep removes what belongs to the one computer. It must not be in a domain. **Afterwards it starts like a new one, without the agent.**
+3. The new image appears under **Operating System Images**. Its file is in the folder `captured` of the content sources. Distribute it, then use it like any other.
+
 ## Safeguards
 
-- A required deployment names the computers and must be confirmed with their number. It is refused above a limit (25, in **Deployment Settings**).
+- A required deployment that erases or captures names the computers and must be confirmed with their number. It is refused above a limit (25, in **Deployment Settings**).
 - **Device Collections > Protect**: members are never offered an operating system, whatever other collections they are in. Do this for your servers.
 - Computers that the site does not know get nothing, unless you switch on **Offer to unknown computers** and deploy to *All Unknown Computers*.
   That is only possible as *available*. Set a password as well.
@@ -55,8 +85,10 @@ Starting from the network has no protection by its nature: another machine on th
 
 - **Nothing happens at the computer:** check the PXE line on the distribution point, that the computer is in the collection, that boot image *and* deployment are
   there, and that it is not protected. Another DHCP or PXE service on the same server blocks the ports.
-- **"No driver for the network adapter":** add the driver to the boot image with DISM. Driver management in the console comes in Phase 6.
+- **"No driver for the network adapter":** make a driver package with the maker's network driver and choose it under **Boot Images > Drivers**.
+- **It keeps starting from the USB stick:** the engine tells the firmware to start from the disk after the installation, so the stick can normally stay in. Some firmware ignores this, and the log may say that it did not work. Then remove the stick, or put the disk first in the firmware's boot order.
+- **Sysprep fails while capturing:** the log names the reason. Usually it is an app from the Store that was installed or updated for one user only.
 - **The task sequence fails:** the message stays on the screen for 5 minutes. The log is in the console; on an installed computer also in `C:\Program Files\OpenSite Agent\osd.log`.
 - **Allow a command prompt after a failure** in Deployment Settings helps while testing.
 
-Not built yet (Phase 6): the full task sequence editor, driver packages, capturing images, USB media, variables per collection, and starting from a running Windows.
+Not built: a progress window in the installed Windows (Monitoring shows the progress), steps for BitLocker and network settings, and WMI conditions.

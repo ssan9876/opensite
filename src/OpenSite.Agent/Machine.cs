@@ -132,6 +132,7 @@ sealed class Machine(string dir) : IMachine
     public void Restart(int minutes, string reason)
     {
         if (Environment.GetEnvironmentVariable("OPENSITE_AGENT_NO_RESTART") is not null) { Log.Write("The restart was left out, because OPENSITE_AGENT_NO_RESTART is set."); return; }
+        if (OsdSteps.MiniWindows) { _ = Task.Delay(TimeSpan.FromMinutes(minutes)).ContinueWith(_ => OsdSteps.Reboot()); return; } // it has no shutdown.exe
         using var p = Process.Start(new ProcessStartInfo(Path.Combine(System32, "shutdown.exe")) { ArgumentList = { "/r", "/t", (minutes * 60).ToString(), "/d", "p:4:2", "/c", reason }, UseShellExecute = false, CreateNoWindow = true });
     }
 }

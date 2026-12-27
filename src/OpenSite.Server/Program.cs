@@ -75,7 +75,7 @@ public static class ServerApp
         b.Services.AddSingleton<CollectionEvaluator>().AddHostedService(s => s.GetRequiredService<CollectionEvaluator>());
         b.Services.AddSingleton<DirectorySync>().AddHostedService(s => s.GetRequiredService<DirectorySync>());
         b.Services.AddSingleton<ContentLibrary>().AddHostedService(s => s.GetRequiredService<ContentLibrary>());
-        b.Services.AddSingleton<OsdService>().AddHostedService<SiteBoot>();
+        b.Services.AddSingleton<OsdService>().AddSingleton<MediaBuilder>().AddHostedService<SiteBoot>();
         b.Services.AddHostedService<Maintenance>();
         b.WebHost.UseKestrelHttpsConfiguration().ConfigureKestrel(k =>
         {
@@ -134,6 +134,8 @@ public static class ServerApp
         DistributionApi.Map(api);
         SoftwareApi.Map(api);
         OsdApi.Map(api);
+        DriverApi.Map(api);
+        VariableApi.Map(api);
         OsdApi.MapComputers(app);
         ClientApi.Map(app);
         DpApi.Map(app);

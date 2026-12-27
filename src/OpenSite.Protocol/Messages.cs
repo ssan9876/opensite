@@ -45,6 +45,8 @@ public static class ActionTypes
 [JsonSerializable(typeof(CheckIn)), JsonSerializable(typeof(Policy)), JsonSerializable(typeof(SignedPolicy)), JsonSerializable(typeof(InventoryReport)), JsonSerializable(typeof(ErrorResponse))]
 [JsonSerializable(typeof(Manifest)), JsonSerializable(typeof(ContentTicket)), JsonSerializable(typeof(DpEnrollRequest)), JsonSerializable(typeof(DpPolicy)), JsonSerializable(typeof(DpCheckIn))]
 [JsonSerializable(typeof(OsdAsk)), JsonSerializable(typeof(OsdOffers)), JsonSerializable(typeof(OsdStart)), JsonSerializable(typeof(OsdJob)), JsonSerializable(typeof(OsdProgress)), JsonSerializable(typeof(OsdSecretRequest)), JsonSerializable(typeof(OsdSecret))]
+[JsonSerializable(typeof(OsdBegin)), JsonSerializable(typeof(OsdUpload)), JsonSerializable(typeof(OsdCaptured))]
+[JsonSerializable(typeof(OsdDevices)), JsonSerializable(typeof(OsdDrivers))]
 [JsonSerializable(typeof(BootConfig)), JsonSerializable(typeof(PxeQuestion)), JsonSerializable(typeof(PxeAnswer))]
 [JsonSerializable(typeof(SoftwareReport)), JsonSerializable(typeof(ContentRequest)), JsonSerializable(typeof(ContentAccess)), JsonSerializable(typeof(SoftwarePolicy))]
 public sealed partial class ProtocolJson : JsonSerializerContext;
