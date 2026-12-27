@@ -13,6 +13,9 @@ try
             await DpApp.Build(state).RunAsync();
             return 0;
         case "enroll": await Join(); return 0;
+        // Both are started by the system when the service has downloaded a new version
+        case "upgrade": return await DpUpgrade.Apply(Option("--authority") ?? "");
+        case "upgrade-service" when OperatingSystem.IsWindows(): System.ServiceProcess.ServiceBase.Run(new UpgradeService(Option("--authority") ?? "")); return 0;
         case "install":
             if (!Installer.Elevated()) { Console.Error.WriteLine(OperatingSystem.IsWindows() ? "Run this command in a PowerShell window opened with \"Run as administrator\"." : "Run this command as root, for example with sudo."); return 5; }
             var known = DpState.Load(DpState.DefaultDir);
@@ -37,7 +40,7 @@ catch (Exception e) when (args.FirstOrDefault() != "run" && e is SiteException o
 }
 
 int ListenPort() => Option("--port") is not { } p ? DpState.DefaultPort : int.TryParse(p, out var n) && n is > 0 and < 65536 ? n : throw new InvalidOperationException("The port must be a number from 1 to 65535.");
-string Content() => Option("--content") is not { } c ? DpState.DefaultContent : Path.IsPathFullyQualified(c) && !c.Contains('"') && !c.Contains('\n') ? c : throw new InvalidOperationException("Give the content folder as a full path.");
+string Content() => Option("--content") is not { } c ? DpState.DefaultContent : Path.IsPathFullyQualified(c) && !c.Contains('"') && !c.Contains('\n') && Path.GetDirectoryName(c) is not null ? c : throw new InvalidOperationException("Give the content folder as a full path, and not a whole drive.");
 
 async Task Join()
 {

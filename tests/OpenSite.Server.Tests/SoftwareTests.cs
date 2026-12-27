@@ -89,7 +89,7 @@ public sealed class SoftwareTests(SiteFixture site) : IClassFixture<SiteFixture>
     async Task<int> Collection(HttpClient admin, string name, params int[] devices)
     {
         await using var db = await site.Sql();
-        return await Id(admin.PostAsJsonAsync("/api/collections", new { name, limitingId = await db.ExecuteScalarAsync<int>("select id from collection where built_in and not unknown"), rules = devices.Select(d => new { kind = "direct", deviceId = d }) }));
+        return await Id(admin.PostAsJsonAsync("/api/collections", new { name, limitingId = await db.ExecuteScalarAsync<int>("select id from collection where built_in and not unknown and not users"), rules = devices.Select(d => new { kind = "direct", deviceId = d }) }));
     }
     static Task<int> Deploy(HttpClient admin, int collection, int? app = null, int? program = null, DateTimeOffset? deadline = null, bool uninstall = false, bool restart = false, bool anyTime = false) =>
         Id(admin.PostAsJsonAsync("/api/deployments", new { appId = app, programId = program, collectionId = collection, uninstall, required = deadline is not null, availableAt = DateTimeOffset.UtcNow.AddDays(-30), deadline, restart, anyTime }));
@@ -106,6 +106,100 @@ public sealed class SoftwareTests(SiteFixture site) : IClassFixture<SiteFixture>
         await using var db = await site.Sql();
         for (var i = 0; i < 150; i++, await Task.Delay(200)) if (await db.ExecuteScalarAsync<bool>("select exists (select 1 from package where name = @name and state = 'Ready')", new { name })) return;
         throw new Exception("The content was not read.");
+    }
+
+    [Fact]
+    public async Task A_program_repeats_on_its_schedule_and_survives_a_new_agent()
+    {
+        using var admin = await site.SignIn();
+        using var pc = await TestPc.Create(site, admin, "SW-REPEAT");
+        var source = Path.Combine(site.Root, "content", "source", "cleanup");
+        Directory.CreateDirectory(source);
+        File.WriteAllText(Path.Combine(source, "x.cmd"), "rem");
+        var package = await Id(admin.PostAsJsonAsync("/api/packages", new { name = "Cleanup", source }));
+        await Ready("Cleanup");
+        await using var db = await site.Sql();
+        (await admin.PutAsJsonAsync($"/api/packages/{package}/targets", new { dpIds = new[] { await db.ExecuteScalarAsync<int>("select id from distribution_point where built_in") } })).EnsureSuccessStatusCode();
+        await db.ExecuteAsync("insert into boundary_group_dp select g.id, d.id from boundary_group g, distribution_point d where g.built_in and d.built_in on conflict do nothing");
+        (await admin.PutAsJsonAsync($"/api/packages/{package}/programs", new { programs = new[] { new { name = "Run", command = "exit 0" } } })).EnsureSuccessStatusCode();
+        var program = await db.ExecuteScalarAsync<int>("select id from package_program where package_id = @package", new { package });
+        var all = await Collection(admin, "Repeat", pc.Id);
+        object Body(bool required = true, string unit = "days", int every = 2, int? app = null) => new { programId = app is null ? program : (int?)null, appId = app, collectionId = all, required, availableAt = Past, deadline = Past, repeatUnit = unit, repeatEvery = every, early = true };
+        await Refused(await admin.PostAsJsonAsync("/api/deployments", Body(required: false)), HttpStatusCode.BadRequest);
+        await Refused(await admin.PostAsJsonAsync("/api/deployments", Body(unit: "minutes")), HttpStatusCode.BadRequest);
+        await Refused(await admin.PostAsJsonAsync("/api/deployments", Body(every: 0)), HttpStatusCode.BadRequest);
+        await Refused(await admin.PostAsJsonAsync("/api/deployments", Body(app: await App(admin, "No repeat"))), HttpStatusCode.BadRequest);
+        var id = await Id(admin.PostAsJsonAsync("/api/deployments", Body()));
+        await pc.Check();
+        await pc.Check();
+        Assert.Single(pc.Machine.Ran);
+        await State(admin, id, pc, "Succeeded");
+
+        // An agent that was installed again knows from the site that this turn is done
+        pc.RestartAgent();
+        Directory.Delete(pc.Dir, true);
+        await pc.Check();
+        Assert.Single(pc.Machine.Ran);
+
+        pc.Machine.Now = DateTimeOffset.UtcNow.AddDays(1.9);
+        await pc.Check(policy: false);
+        Assert.Single(pc.Machine.Ran);
+        pc.Machine.Now = DateTimeOffset.UtcNow.AddDays(9); // four turns later: runs once, not four times
+        await pc.Check(policy: false);
+        await pc.Check(policy: false);
+        Assert.Equal(2, pc.Machine.Ran.Count);
+        pc.Machine.Now = DateTimeOffset.UtcNow.AddDays(10);
+        await pc.Check(policy: false);
+        Assert.Equal(3, pc.Machine.Ran.Count);
+    }
+
+    [Fact]
+    public void Turns_follow_the_calendar_and_the_clock_change()
+    {
+        var berlin = TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin");
+        static DateTimeOffset At(string s) => DateTimeOffset.Parse(s, System.Globalization.CultureInfo.InvariantCulture);
+        var (last, next) = RepeatCalendar.Look(new("days", 1), At("2026-03-27T03:00+01:00"), At("2026-03-29T12:00+02:00"), berlin);
+        Assert.Equal((At("2026-03-29T03:00+02:00"), At("2026-03-30T03:00+02:00")), (last, next)); // still 3 o'clock after the change
+        Assert.Equal(At("2026-02-28T08:00Z"), RepeatCalendar.Look(new("months", 1), At("2026-01-31T08:00Z"), At("2026-03-01T00:00Z"), TimeZoneInfo.Utc).Last);
+        Assert.Equal(At("2026-03-31T08:00Z"), RepeatCalendar.Look(new("months", 1), At("2026-01-31T08:00Z"), At("2026-04-01T00:00Z"), TimeZoneInfo.Utc).Last);
+        Assert.Equal(At("2026-01-15T08:00Z"), RepeatCalendar.Look(new("weeks", 2), At("2026-01-01T08:00Z"), At("2026-01-28T00:00Z"), TimeZoneInfo.Utc).Last);
+        foreach (var unit in new[] { "days", "weeks", "months" })
+            for (var h = 0; h < 24 * 400; h += 7)
+            {
+                var now = At("2026-01-31T02:30Z").AddHours(h);
+                var turn = RepeatCalendar.Look(new(unit, 3), At("2026-01-31T02:30Z"), now, berlin);
+                Assert.True(turn.Last <= now && now < turn.Next, $"{unit} {now}: {turn}");
+            }
+    }
+
+    [Fact]
+    public async Task Files_arrive_before_the_deadline_and_do_not_delay_other_work()
+    {
+        using var admin = await site.SignIn();
+        using var pc = await TestPc.Create(site, admin, "SW-EARLY");
+        var source = Path.Combine(site.Root, "content", "source", "early");
+        Directory.CreateDirectory(source);
+        File.WriteAllBytes(Path.Combine(source, "a.bin"), RandomNumberGenerator.GetBytes(100_000));
+        var app = await App(admin, "Early", [Type("Early", source: source)]);
+        await Ready("Early");
+        await using var db = await site.Sql();
+        (await admin.PutAsJsonAsync($"/api/applications/{app}/targets", new { dpIds = new[] { await db.ExecuteScalarAsync<int>("select id from distribution_point where built_in") } })).EnsureSuccessStatusCode();
+        await db.ExecuteAsync("insert into boundary_group_dp select g.id, d.id from boundary_group g, distribution_point d where g.built_in and d.built_in on conflict do nothing");
+        var id = await Id(admin.PostAsJsonAsync("/api/deployments", new { appId = app, collectionId = await Collection(admin, "Early", pc.Id), required = true, availableAt = Past, deadline = DateTimeOffset.UtcNow.AddHours(5), early = true }));
+        pc.Machine.Now = DateTimeOffset.UtcNow;
+        var next = await pc.Check();
+        Assert.True(next <= DateTimeOffset.UtcNow.AddMinutes(31)); // each computer waits its own part of half an hour
+        pc.Machine.Now = DateTimeOffset.UtcNow.AddMinutes(31);
+        await pc.Check(policy: false);
+        await State(admin, id, pc, "Waiting", "The files are already here.");
+        Assert.Empty(pc.Machine.Ran);
+        var done = pc.Log.Count(l => l.StartsWith("Downloaded"));
+        Assert.Equal(1, done);
+        pc.Machine.Now = DateTimeOffset.UtcNow.AddHours(5.1);
+        await pc.Check(policy: false);
+        await State(admin, id, pc, "Succeeded");
+        Assert.Equal(["a.bin=100000"], pc.Machine.Files);
+        Assert.Equal(1, pc.Log.Count(l => l.StartsWith("Downloaded")));
     }
 
     [Fact]

@@ -5,7 +5,7 @@ using OpenSite.Protocol;
 namespace OpenSite.DistributionPoint;
 
 /// <summary>Network boot on a distribution point. The site decides which computer gets what; this only answers for it.</summary>
-public sealed class DpBoot(DpState state, ContentWorker worker, ILogger<BootService> log) : IBootSite
+public sealed class DpBoot(DpState state, ContentWorker worker, ILogger<BootService> log, DpUpgrade upgrade) : IBootSite
 {
     readonly string _folder = Path.Combine(state.Config.Content, "boot");
     public BootService Service => field ??= new(this, log);
@@ -15,6 +15,7 @@ public sealed class DpBoot(DpState state, ContentWorker worker, ILogger<BootServ
 
     public async Task<PxeAnswer?> Ask(PxeQuestion q, CancellationToken ct)
     {
+        upgrade.Used();
         using var site = state.Connect();
         return await site.AskPxe(q, ct) is { Image: > 0 } a ? a : null;
     }

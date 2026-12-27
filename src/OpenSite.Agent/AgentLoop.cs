@@ -23,6 +23,7 @@ static class AgentLoop
     static async Task Connect(AgentState state, SoftwareEngine software, CancellationToken stop)
     {
         Log.Write($"Agent {AgentState.Version} started for site {state.File.SiteCode} at {state.File.Server}:{state.File.Port}.");
+        AgentUpgrade.Clean();
         var failures = 0;
         var completed = new List<long>();
         while (!stop.IsCancellationRequested)
@@ -33,11 +34,12 @@ static class AgentLoop
                 using var site = state.Connect();
                 while (true)
                 {
-                    var minutes = await CheckIn(state, site, software, completed, stop);
+                    var user = InventoryCollector.SignedInUser();
+                    var next = await CheckIn(state, site, software, completed, stop);
                     if (failures > 0) Log.Write("The site server can be reached again.");
                     failures = 0;
-                    var next = DateTimeOffset.UtcNow.AddMinutes(minutes);
-                    while (DateTimeOffset.UtcNow < next && !await site.Wait(stop)) await Task.Delay(1000, stop);
+                    // Some software is meant for certain users, so another one signing in is worth asking for
+                    while (DateTimeOffset.UtcNow < next && !await site.Wait(stop) && InventoryCollector.SignedInUser() == user) await Task.Delay(1000, stop);
                     if (state.Identity.NotAfter < DateTime.Now.AddDays(60)) break;
                 }
             }
@@ -53,14 +55,14 @@ static class AgentLoop
         }
     }
 
-    /// <summary>Fetches and carries out the current policy. Returns the minutes until the next check-in.</summary>
-    static async Task<int> CheckIn(AgentState state, SiteClient site, SoftwareEngine software, List<long> completed, CancellationToken stop)
+    /// <summary>Fetches and carries out the current policy. Returns when to check in again.</summary>
+    static async Task<DateTimeOffset> CheckIn(AgentState state, SiteClient site, SoftwareEngine software, List<long> completed, CancellationToken stop)
     {
         for (var round = 0; ; round++)
         {
             var nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
             var done = completed.ToArray();
-            var signed = await site.CheckIn(new(nonce, AgentState.Version, Environment.MachineName, InventoryCollector.Domain(), InventoryCollector.SignedInUser(), InventoryCollector.Addresses(), done, InventoryCollector.AdSite()), stop);
+            var signed = await site.CheckIn(new(nonce, AgentState.Version, Environment.MachineName, InventoryCollector.Domain(), InventoryCollector.SignedInUser(), InventoryCollector.Addresses(), done, InventoryCollector.AdSite(), AgentUpgrade.Problem), stop);
             var policy = Trust.Open(signed, state.Authority, state.File.DeviceId, nonce);
             completed.RemoveAll(done.Contains);
             if (policy.Software is { } wanted) software.Update(wanted, policy.Actions.Any(a => a.Type == ActionTypes.Policy));
@@ -74,7 +76,9 @@ static class AgentLoop
             }
             completed.AddRange(policy.Actions.Where(a => a.Type is ActionTypes.Inventory or ActionTypes.Policy).Select(a => a.Id));
             // Reports finished requests straight away, but never loops on them
-            if (completed.Count == 0 || round > 0) return Math.Clamp(policy.CheckInMinutes, 1, 1440);
+            if (completed.Count > 0 && round == 0) continue;
+            var next = DateTimeOffset.UtcNow.AddMinutes(Math.Clamp(policy.CheckInMinutes, 1, 1440));
+            return policy.Upgrade is { } newer && await AgentUpgrade.Consider(state, site, newer, policy.UpgradeWithin, software.Hold, stop) is { } again && again < next ? again : next;
         }
     }
 }

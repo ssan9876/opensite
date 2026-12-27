@@ -236,7 +236,7 @@ public sealed class OsdTests(SiteFixture site) : IClassFixture<SiteFixture>
     async Task<int> Collection(HttpClient admin, string name, params int[] devices)
     {
         await using var db = await site.Sql();
-        return await Id(admin.PostAsJsonAsync("/api/collections", new { name, limitingId = await db.ExecuteScalarAsync<int>("select id from collection where built_in and not unknown"), rules = devices.Select(d => new { kind = "direct", deviceId = d }) }));
+        return await Id(admin.PostAsJsonAsync("/api/collections", new { name, limitingId = await db.ExecuteScalarAsync<int>("select id from collection where built_in and not unknown and not users"), rules = devices.Select(d => new { kind = "direct", deviceId = d }) }));
     }
 
     SiteClient Pe(string? secret = null) => secret is null ? new("localhost", site.Port, new Pki(site.Data).CaPublic) : SiteClient.ForRun("localhost", site.Port, new Pki(site.Data).CaPublic, secret, null);

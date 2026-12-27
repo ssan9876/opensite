@@ -11,9 +11,10 @@ public sealed record RenewRequest(byte[] Csr);
 public sealed record RenewResponse(byte[] Certificate);
 
 /// <summary>Nonce is random for each check-in. The signed policy must repeat it, so an old policy cannot be replayed.</summary>
-public sealed record CheckIn(string Nonce, string AgentVersion, string Name, string? Domain, string? User, string[] Addresses, long[] Completed, string? AdSite = null);
+public sealed record CheckIn(string Nonce, string AgentVersion, string Name, string? Domain, string? User, string[] Addresses, long[] Completed, string? AdSite = null, string? UpgradeProblem = null);
 public sealed record AgentAction(long Id, string Type);
-public sealed record Policy(Guid DeviceId, string Nonce, int CheckInMinutes, int InventoryHours, AgentAction[] Actions, SoftwarePolicy? Software = null);
+/// <summary>Upgrade is a signed ProgramUpdate, present when this agent is old. Agents start it at a random moment within so many minutes.</summary>
+public sealed record Policy(Guid DeviceId, string Nonce, int CheckInMinutes, int InventoryHours, AgentAction[] Actions, SoftwarePolicy? Software = null, SignedPolicy? Upgrade = null, int UpgradeWithin = 0);
 public sealed record SignedPolicy(byte[] Payload, byte[] Signature, byte[] Certificate);
 
 /// <summary>Inventory class name to rows; each row is an object of simple values.</summary>
@@ -25,9 +26,9 @@ public sealed record DpEnrollRequest(string Token, byte[] Csr, string Platform, 
 /// <summary>One package that this distribution point should hold. A higher ValidateNo than last time asks for a check of the stored data.</summary>
 public sealed record DpItem(int Package, string Name, string Manifest, long Size, int ValidateNo);
 /// <summary>Hours are 0-23 in the distribution point's own time zone; null means any time.</summary>
-public sealed record DpPolicy(Guid DpId, string Nonce, DpItem[] Items, int? LimitMbps, int? HoursStart, int? HoursEnd, int ValidateDays, PxeSettings? Pxe = null);
+public sealed record DpPolicy(Guid DpId, string Nonce, DpItem[] Items, int? LimitMbps, int? HoursStart, int? HoursEnd, int ValidateDays, PxeSettings? Pxe = null, SignedPolicy? Upgrade = null);
 public sealed record DpItemStatus(int Package, string Manifest, string State, long Done, string? Error, int ValidateNo, DateTimeOffset? Validated);
-public sealed record DpCheckIn(string Nonce, string Version, string Platform, int Port, long FreeBytes, long TotalBytes, DpItemStatus[] Items, string? Pxe = null);
+public sealed record DpCheckIn(string Nonce, string Version, string Platform, int Port, long FreeBytes, long TotalBytes, DpItemStatus[] Items, string? Pxe = null, string? UpgradeProblem = null);
 public static class DpStates { public const string Waiting = "Waiting", Downloading = "Downloading", Validating = "Validating", Complete = "Complete", Failed = "Failed"; }
 
 /// <summary>Lets the client that holds a certain key download one content version until a certain time. Without a key, whoever has the ticket may use it: a computer in Windows PE has no certificate yet.</summary>
@@ -43,7 +44,7 @@ public static class ActionTypes
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
 [JsonSerializable(typeof(EnrollRequest)), JsonSerializable(typeof(EnrollResponse)), JsonSerializable(typeof(RenewRequest)), JsonSerializable(typeof(RenewResponse))]
 [JsonSerializable(typeof(CheckIn)), JsonSerializable(typeof(Policy)), JsonSerializable(typeof(SignedPolicy)), JsonSerializable(typeof(InventoryReport)), JsonSerializable(typeof(ErrorResponse))]
-[JsonSerializable(typeof(Manifest)), JsonSerializable(typeof(ContentTicket)), JsonSerializable(typeof(DpEnrollRequest)), JsonSerializable(typeof(DpPolicy)), JsonSerializable(typeof(DpCheckIn))]
+[JsonSerializable(typeof(ProgramUpdate)), JsonSerializable(typeof(Manifest)), JsonSerializable(typeof(ContentTicket)), JsonSerializable(typeof(DpEnrollRequest)), JsonSerializable(typeof(DpPolicy)), JsonSerializable(typeof(DpCheckIn))]
 [JsonSerializable(typeof(OsdAsk)), JsonSerializable(typeof(OsdOffers)), JsonSerializable(typeof(OsdStart)), JsonSerializable(typeof(OsdJob)), JsonSerializable(typeof(OsdProgress)), JsonSerializable(typeof(OsdSecretRequest)), JsonSerializable(typeof(OsdSecret))]
 [JsonSerializable(typeof(OsdBegin)), JsonSerializable(typeof(OsdUpload)), JsonSerializable(typeof(OsdCaptured))]
 [JsonSerializable(typeof(OsdDevices)), JsonSerializable(typeof(OsdDrivers))]

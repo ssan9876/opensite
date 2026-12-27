@@ -9,7 +9,7 @@ namespace OpenSite.Protocol;
 public static class Trust
 {
     public const string ServerAuth = "1.3.6.1.5.5.7.3.1", ClientAuth = "1.3.6.1.5.5.7.3.2", PolicySigning = "1.3.6.1.5.5.7.3.3";
-    const string PolicyContext = "opensite-policy-v1\n", DpPolicyContext = "opensite-dp-policy-v1\n", TicketContext = "opensite-ticket-v1\n", JobContext = "opensite-osd-v1\n";
+    const string PolicyContext = "opensite-policy-v1\n", DpPolicyContext = "opensite-dp-policy-v1\n", TicketContext = "opensite-ticket-v1\n", JobContext = "opensite-osd-v1\n", UpdateContext = "opensite-program-v1\n";
     /// <summary>Distribution points are known by ID, not by host name, so their certificates can never pass for the site server's.</summary>
     public static string DpHost(Guid id) => $"{id:N}.dp.opensite";
 
@@ -69,6 +69,10 @@ public static class Trust
         var job = OpenAs(signed, ProtocolJson.Default.OsdJob, JobContext, ca);
         return job.Nonce == nonce ? job : throw new CryptographicException("The task sequence was made for an earlier request.");
     }
+
+    /// <summary>Has no nonce, because it is also checked later by a process that did not ask for it. Versions only go up, so repeating an old one is useless.</summary>
+    public static SignedPolicy SignUpdate(ProgramUpdate update, X509Certificate2 signer) => SignAs(update, ProtocolJson.Default.ProgramUpdate, UpdateContext, signer);
+    public static ProgramUpdate OpenUpdate(SignedPolicy signed, X509Certificate2 ca) => OpenAs(signed, ProtocolJson.Default.ProgramUpdate, UpdateContext, ca);
 
     public static SignedPolicy SignTicket(ContentTicket ticket, X509Certificate2 signer) => SignAs(ticket, ProtocolJson.Default.ContentTicket, TicketContext, signer);
     public static ContentTicket OpenTicket(SignedPolicy signed, X509Certificate2 ca) => OpenAs(signed, ProtocolJson.Default.ContentTicket, TicketContext, ca);

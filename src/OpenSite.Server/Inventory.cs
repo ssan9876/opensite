@@ -43,6 +43,17 @@ public static class Inventory
         new("directoryGroup", "Active Directory group", "directory", [T("name", "Name")]),
     ];
 
+    /// <summary>What queries of user collections can look at.</summary>
+    public static readonly InventoryClass[] UserCatalog =
+    [
+        new("user", "User", "users",
+        [
+            new("userName", "User name", FieldType.Text, "u.user_name"), new("displayName", "Display name", FieldType.Text, "u.display_name"), new("mail", "E-mail", FieldType.Text, "u.mail"), new("department", "Department", FieldType.Text, "u.department"),
+            new("title", "Title", FieldType.Text, "u.title"), new("ou", "Organizational unit", FieldType.Text, "u.ou"), new("domain", "Domain", FieldType.Text, "(select x.dns_name from directory x where x.id = u.directory_id)"), new("enabled", "Enabled", FieldType.Bool, "u.enabled"),
+        ]),
+        new("userGroup", "Active Directory group", "users", [new("name", "Name", FieldType.Text, "g")]),
+    ];
+
     public static InventoryClass? Find(string id) => Catalog.FirstOrDefault(c => c.Id == id);
 
     /// <summary>Keeps only known fields with values of the right type, so later queries can convert them without errors.</summary>
@@ -105,7 +116,7 @@ public sealed record DeviceQuery(string? Match, Criterion[]? Criteria)
     };
 
     /// <summary>Turns the query into SQL. Every value becomes a parameter; class and field names come from the catalog only.</summary>
-    public string ToSql(DynamicParameters p, string prefix)
+    public string ToSql(DynamicParameters p, string prefix, bool users = false)
     {
         if (Criteria is not { Length: > 0 and <= 20 }) throw new QueryException("Add between 1 and 20 conditions.");
         if (Match is not ("all" or "any")) throw new QueryException("Choose whether all or any conditions must match.");
@@ -113,19 +124,20 @@ public sealed record DeviceQuery(string? Match, Criterion[]? Criteria)
         string Param(object value) { var name = $"{prefix}{n++}"; p.Add(name, value); return "@" + name; }
         var parts = Criteria.Select(c =>
         {
-            var cls = Inventory.Find(c.Class ?? "") ?? throw new QueryException("A condition uses an unknown inventory class.");
+            var cls = (users ? Inventory.UserCatalog.FirstOrDefault(x => x.Id == c.Class) : Inventory.Find(c.Class ?? "")) ?? throw new QueryException("A condition uses an unknown inventory class.");
             if (c.Tests is not { Length: > 0 and <= 10 }) throw new QueryException($"Add between 1 and 10 tests for \"{cls.Label}\".");
             var tests = string.Join(" and ", c.Tests.Select(t =>
             {
                 var f = cls.Fields.FirstOrDefault(x => x.Id == t.Field) ?? throw new QueryException($"\"{cls.Label}\" has no such field.");
                 return Test(f, t, Param);
             }));
-            if (cls.Id == "device") return c.Not ? $"not coalesce({tests}, false)" : $"coalesce({tests}, false)";
+            if (cls.Id == "userGroup") return $"{(c.Not ? "not " : "")}exists (select 1 from unnest(u.groups) g where {tests})";
+            if (cls.Id is "device" or "user") return c.Not ? $"not coalesce({tests}, false)" : $"coalesce({tests}, false)";
             var exists = $"exists (select 1 from device_inventory i where i.device_id = d.id and i.class = '{cls.Id}' and {tests})";
             // "Does not have" must not match devices that simply have not reported yet
             return !c.Not ? exists : cls.Source == "agent" ? $"(d.last_inventory is not null and not {exists})" : $"(d.ad_guid is not null and not {exists})";
         });
-        return "select d.id from device d where " + string.Join(Match == "all" ? " and " : " or ", parts);
+        return (users ? "select u.id from directory_user u where " : "select d.id from device d where ") + string.Join(Match == "all" ? " and " : " or ", parts);
     }
 
     static string Test(InventoryField f, FieldTest t, Func<object, string> param)

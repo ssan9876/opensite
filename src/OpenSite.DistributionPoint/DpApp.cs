@@ -7,7 +7,7 @@ using OpenSite.Protocol;
 namespace OpenSite.DistributionPoint;
 
 /// <summary>Keeps in touch with the site server: reports progress and fetches the signed list of assigned content.</summary>
-sealed class SiteLink(DpState state, ContentWorker worker, DpBoot boot, ILogger<SiteLink> log) : BackgroundService
+sealed class SiteLink(DpState state, ContentWorker worker, DpBoot boot, DpUpgrade upgrade, ILogger<SiteLink> log) : BackgroundService
 {
     protected override Task ExecuteAsync(CancellationToken stop) => Task.WhenAll(Task.Run(() => worker.Run(stop), stop), Task.Run(() => Talk(stop), stop), Task.Run(() => boot.Service.Run(stop), stop));
     PxeSettings? _pxe;
@@ -18,6 +18,7 @@ sealed class SiteLink(DpState state, ContentWorker worker, DpBoot boot, ILogger<
     async Task Talk(CancellationToken stop)
     {
         log.LogInformation("Distribution point {Version} for site {Site} at {Server}:{Port}", DpState.Version, state.Config.SiteCode, state.Config.Server, state.Config.Port);
+        DpUpgrade.Clean();
         for (var failures = 0; !stop.IsCancellationRequested;)
         {
             try
@@ -29,12 +30,13 @@ sealed class SiteLink(DpState state, ContentWorker worker, DpBoot boot, ILogger<
                     var nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
                     Directory.CreateDirectory(state.Config.Content);
                     var (free, total) = ContentDownload.FreeSpace(state.Config.Content) ?? (0, 0);
-                    var signed = await site.CheckInDp(new(nonce, DpState.Version, DpState.Platform, state.Config.ListenPort, free, total, worker.Statuses(), _reported = boot.Status(_pxe is not null)), stop);
+                    var signed = await site.CheckInDp(new(nonce, DpState.Version, DpState.Platform, state.Config.ListenPort, free, total, worker.Statuses(), _reported = boot.Status(_pxe is not null), upgrade.Problem), stop);
                     var policy = Trust.OpenDp(signed, state.Authority, state.Config.DpId, nonce);
                     worker.Apply(policy);
                     _pxe = policy.Pxe;
                     // Only images that are completely here can be started
                     await boot.Apply(_pxe is { } p ? p with { Images = p.Images.Where(i => worker.Holds(i.Manifest)).ToArray() } : null, site, stop);
+                    await upgrade.Consider(policy.Upgrade, site, stop);
                     if (failures > 0) log.LogInformation("The site server can be reached again");
                     failures = 0;
                     if (state.Identity.NotAfter < DateTime.Now.AddDays(60)) break;
@@ -67,7 +69,7 @@ public static class DpApp
         b.Services.AddWindowsService(o => o.ServiceName = Installer.Service);
         b.Services.AddSystemd();
         b.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
-        b.Services.AddSingleton(state).AddSingleton(clock ?? TimeProvider.System).AddSingleton<ContentWorker>().AddSingleton<DpBoot>().AddHostedService<SiteLink>();
+        b.Services.AddSingleton(state).AddSingleton(clock ?? TimeProvider.System).AddSingleton<ContentWorker>().AddSingleton<DpUpgrade>().AddSingleton<DpBoot>().AddHostedService<SiteLink>();
         b.WebHost.UseKestrelHttpsConfiguration().ConfigureKestrel(k =>
         {
             k.AddServerHeader = false;
@@ -83,6 +85,7 @@ public static class DpApp
         });
         var app = b.Build();
         var worker = app.Services.GetRequiredService<ContentWorker>();
+        var upgrade = app.Services.GetRequiredService<DpUpgrade>();
         var gate = new TicketGate(() => state.Authority);
         // Devices ask for /content/{manifest} and /content/{manifest}/{chunk}
         app.Run(async c =>
@@ -92,6 +95,7 @@ public static class DpApp
             if (!gate.Allows(c.Request.Headers[TicketGate.Header], c.Connection.ClientCertificate, part[2])) { c.Response.StatusCode = 403; return; }
             var file = part.Length == 4 ? worker.Manifests.Find(part[2], part[3]) : ChunkStore.IsHash(part[2]) && worker.Store.Has(part[2]) ? worker.Store.PathOf(part[2]) : null;
             if (file is null) { c.Response.StatusCode = 404; return; }
+            upgrade.Used();
             c.Response.ContentType = "application/octet-stream";
             await c.Response.SendFileAsync(file, c.RequestAborted);
         });

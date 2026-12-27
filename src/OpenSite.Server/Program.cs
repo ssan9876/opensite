@@ -122,6 +122,7 @@ public static class ServerApp
             // Fail closed: an endpoint that declares no permission is refused rather than left open
             var needs = ep.Metadata.GetMetadata<Requires>();
             if (needs is null ? !expiredOk : !Permissions.Has(user.Permissions, needs.Permission)) { await Deny(c, 403, "You do not have permission to do this."); return; }
+            if (user.Scope is { } scope && !expiredOk && !await Limits.Allows(c, db, scope, ep.Metadata.GetMetadata<LimitRule>())) { await Deny(c, 403, "Your account is limited to certain collections, so you cannot do this here."); return; }
             await next();
         });
         var api = app.MapGroup("/api");

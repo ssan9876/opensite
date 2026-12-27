@@ -31,6 +31,7 @@ try
         case "enroll": await Enroll(); return 0;
         case "install": return await Install();
         case "uninstall": return Uninstall();
+        case "upgrade": return await AgentUpgrade.Apply(target, InstallCenter); // started by the agent itself
         case "inventory": Console.WriteLine(JsonSerializer.Serialize(InventoryCollector.Collect(Console.Error.WriteLine), AgentJson.Default.InventoryReport)); return 0;
         case "version": Console.WriteLine(AgentState.Version); return 0;
         default:
@@ -177,7 +178,7 @@ int Uninstall()
     AgentState.Load()?.DeleteKey();
     UninstallCenter();
     try { Directory.Delete(Path.Combine(Path.GetDirectoryName(target)!, "software"), true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-    foreach (var f in new[] { "agent.json", "agent.log", "agent.log.old" }) File.Delete(Path.Combine(Path.GetDirectoryName(target)!, f));
+    foreach (var f in new[] { "agent.json", "agent.log", "agent.log.old", "upgrade.txt" }) File.Delete(Path.Combine(Path.GetDirectoryName(target)!, f));
     try { File.Delete(target); Directory.Delete(Path.GetDirectoryName(target)!); }
     catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine($"Delete {Path.GetDirectoryName(target)} by hand; the program is still in use."); }
     Console.WriteLine("The agent was removed. Delete the device in the console as well.");

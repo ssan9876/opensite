@@ -24,7 +24,7 @@ public static class ContentApi
                     c.number, c.size, c.files, c.new_bytes as "newBytes", c.manifest, c.created_at as "contentAt", coalesce(t.targets, 0) as targets, coalesce(t.complete, 0) as complete, coalesce(t.failed, 0) as failed, (select count(*)::int from package_program g where g.package_id = p.id) as programs, p.app_type_id is not null as application, p.image_id is not null as image, p.is_driver as driver
                 from package p left join content c on c.id = p.content_id left join (select package_id, count(*)::int as targets, (count(*) filter (where state in ('Complete', 'Validating')))::int as complete, (count(*) filter (where state = 'Failed'))::int as failed from package_status group by 1) t on t.package_id = p.id where @all or (p.app_type_id is null and p.image_id is null and not p.is_driver) order by p.name, p.version
                 """, new { all = all ?? false });
-        }).Needs(Permissions.AppRead);
+        }).Needs(Permissions.AppRead).Limited(Limit.Open);
 
         api.MapPost("/packages", (PackageInput r, HttpContext c, Database data, ContentLibrary library) => Save(null, r, c, data, library)).Needs(Permissions.AppManage);
         api.MapPut("/packages/{id:int}", (int id, PackageInput r, HttpContext c, Database data, ContentLibrary library) => Save(id, r, c, data, library)).Needs(Permissions.AppManage);
@@ -60,7 +60,7 @@ public static class ContentApi
                 select d.id, y.host_name as name, s.state, s.done_bytes as "doneBytes", s.size, s.message, s.changed_at as "changedAt", s.validated_at as "validatedAt"
                 from package_status s join distribution_point d on d.id = s.dp_id join site_system y on y.id = d.system_id where s.package_id = @id order by 2
                 """, new { id });
-        }).Needs(Permissions.AppRead);
+        }).Needs(Permissions.AppRead).Limited(Limit.Open);
 
         api.MapGet("/packages/{id:int}/files", async (int id, Database data, ContentLibrary library) =>
         {
@@ -68,13 +68,13 @@ public static class ContentApi
             var manifest = await db.ExecuteScalarAsync<string?>("select c.manifest from package p join content c on c.id = p.content_id where p.id = @id", new { id });
             return manifest is null ? Results.Ok(Array.Empty<object>()) : library.Store.ReadManifest(manifest) is { } m ? Results.Ok(m.Files.Take(2000).Select(f => new { f.Path, f.Size, Parts = f.Chunks.Length }))
                 : Auth.Problem(409, "The content library copy of this package is damaged. Choose Update Content to read the source again.");
-        }).Needs(Permissions.AppRead);
+        }).Needs(Permissions.AppRead).Limited(Limit.Open);
 
         api.MapGet("/packages/{id:int}/targets", async (int id, Database data) =>
         {
             await using var db = await data.Open();
             return new { dpIds = await db.QueryAsync<int>("select dp_id from package_dp where package_id = @id", new { id }), groupIds = await db.QueryAsync<int>("select group_id from package_dp_group where package_id = @id", new { id }) };
-        }).Needs(Permissions.AppRead);
+        }).Needs(Permissions.AppRead).Limited(Limit.Open);
 
         api.MapPut("/packages/{id:int}/targets", async (int id, TargetsInput r, HttpContext c, Database data, DpNotifier notifier) =>
         {

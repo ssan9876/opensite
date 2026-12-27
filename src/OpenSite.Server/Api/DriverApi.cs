@@ -27,7 +27,7 @@ public static class DriverApi
                 from package p left join content c on c.id = p.content_id left join (select package_id, count(*)::int as targets, (count(*) filter (where state in ('Complete', 'Validating')))::int as complete, (count(*) filter (where state = 'Failed'))::int as failed from package_status group by 1) t on t.package_id = p.id
                 where p.is_driver order by p.name, p.version
                 """);
-        }).Needs(Permissions.OsdRead);
+        }).Needs(Permissions.OsdRead).Limited(Limit.Open);
 
         api.MapGet("/drivers", async (Database data) =>
         {
@@ -35,7 +35,7 @@ public static class DriverApi
             return await db.QueryAsync("""
                 select v.id, v.inf, v.class, v.provider, v.version, v.released, v.architectures, v.hardware_ids[1:200] as "hardwareIds", cardinality(v.hardware_ids) as devices, trim(p.name || ' ' || p.version) as package from driver v join package p on p.id = v.package_id order by v.class, v.inf limit 20000
                 """);
-        }).Needs(Permissions.OsdRead);
+        }).Needs(Permissions.OsdRead).Limited(Limit.Open);
 
         api.MapPost("/driver-packages", (DriverPackageInput r, HttpContext c, Database data, ContentLibrary library, DpNotifier notifier) => Save(null, r, c, data, library)).Needs(Permissions.OsdManage);
         api.MapPut("/driver-packages/{id:int}", (int id, DriverPackageInput r, HttpContext c, Database data, ContentLibrary library, DpNotifier notifier) => Save(id, r, c, data, library)).Needs(Permissions.OsdManage);
@@ -73,7 +73,7 @@ public static class DriverApi
                     array(select y.host_name from distribution_point d join site_system y on y.id = d.system_id where d.pxe and not exists (select 1 from package_status s where s.package_id = p.id and s.dp_id = d.id and s.state in ('Complete', 'Validating')) order by 1) as missing
                 from boot_image_driver b join package p on p.id = b.package_id where b.image_id = @id order by 2
                 """, new { id });
-        }).Needs(Permissions.OsdRead);
+        }).Needs(Permissions.OsdRead).Limited(Limit.Open);
 
         api.MapPut("/images/boot/{id:int}/drivers", async (int id, BootDriversInput r, HttpContext c, Database data, DpNotifier notifier) =>
         {

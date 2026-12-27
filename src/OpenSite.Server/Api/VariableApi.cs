@@ -19,7 +19,7 @@ public static class VariableApi
             {
                 await using var db = await data.Open();
                 return await db.QueryAsync($"select name, value, box is not null as hidden from variable where {column} = @id order by lower(name)", new { id });
-            }).Needs(Permissions.OsdRead);
+            }).Needs(Permissions.OsdRead).Limited(column == "device_id" ? Limit.Device : Limit.Collection);
 
             api.MapPut($"/{path}/{{id:int}}/variables", async (int id, VariablesInput r, HttpContext c, Database data, Pki pki) =>
             {
@@ -33,7 +33,7 @@ public static class VariableApi
                 if (items.DistinctBy(i => i.Name, StringComparer.OrdinalIgnoreCase).Count() != items.Length) return Auth.Problem(400, "Two variables have the same name.");
                 await using var db = await data.Open();
                 await using var tx = await db.BeginTransactionAsync();
-                if (await db.ExecuteScalarAsync<string?>($"select name from {table} where id = @id for update", new { id }, tx) is not { } name) return Auth.Problem(404, $"The {table} no longer exists.");
+                if (await db.ExecuteScalarAsync<string?>($"select name from {table} where id = @id {(table == "collection" ? "and not users " : "")}for update", new { id }, tx) is not { } name) return Auth.Problem(404, $"The {table} no longer exists.");
                 var old = (await db.QueryAsync<(string Name, byte[] Box)>($"select name, box from variable where {column} = @id and box is not null", new { id }, tx)).ToDictionary(v => v.Name, v => v.Box, StringComparer.OrdinalIgnoreCase);
                 await db.ExecuteAsync($"delete from variable where {column} = @id", new { id }, tx);
                 foreach (var i in items)

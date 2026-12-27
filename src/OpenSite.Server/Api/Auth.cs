@@ -4,7 +4,8 @@ using Npgsql;
 
 namespace OpenSite.Server.Api;
 
-public sealed record CurrentUser(int Id, string UserName, string DisplayName, bool MustChangePassword, string[] Permissions, string[] Roles, bool IsDirectory);
+public sealed record CurrentUser(int Id, string UserName, string DisplayName, bool MustChangePassword, string[] Permissions, string[] Roles, bool IsDirectory,
+    [property: System.Text.Json.Serialization.JsonIgnore] int[]? Scope = null, string[]? Limits = null);
 public sealed record LoginRequest(string? UserName, string? Password);
 public sealed record PasswordChange(string? Current, string? New);
 
@@ -33,7 +34,10 @@ public static class Auth
     {
         var u = await db.QuerySingleAsync<(string UserName, string DisplayName, bool Must, bool Directory)>("select user_name, display_name, must_change_password, directory_id is not null from admin_user where id = @id", new { id });
         var roles = (await db.QueryAsync<(string Name, string[] Permissions)>("select r.name, r.permissions from security_role r join admin_user_role ur on ur.role_id = r.id where ur.user_id = @id order by r.name", new { id })).ToList();
-        return new(id, u.UserName, u.DisplayName, u.Must, roles.SelectMany(r => r.Permissions).Distinct().ToArray(), roles.Select(r => r.Name).ToArray(), u.Directory);
+        var held = roles.SelectMany(r => r.Permissions).Distinct().ToArray();
+        var limits = (await db.QueryAsync<(int Id, string Name)>("select c.id, c.name from admin_user_scope s join collection c on c.id = s.collection_id where s.user_id = @id order by c.name", new { id })).ToList();
+        return limits.Count == 0 ? new(id, u.UserName, u.DisplayName, u.Must, held, roles.Select(r => r.Name).ToArray(), u.Directory)
+            : new(id, u.UserName, u.DisplayName, u.Must, Limits.Reduce(held), roles.Select(r => r.Name).ToArray(), u.Directory, limits.Select(l => l.Id).ToArray(), limits.Select(l => l.Name).ToArray());
     }
 
     public static Task Audit(this HttpContext c, NpgsqlConnection db, string action, string type = "", string name = "", bool success = true, string detail = "", string? user = null, NpgsqlTransaction? tx = null) =>

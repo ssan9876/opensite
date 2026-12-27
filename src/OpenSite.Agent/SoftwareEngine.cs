@@ -20,7 +20,7 @@ interface IMachine
 }
 
 /// <summary>What the agent knows about one deployment. Attempts and RetryAt belong to the current run.</summary>
-sealed record Progress(int RunNo, string State, int? Code, string? Message, DateTimeOffset At, int Attempts = 0, DateTimeOffset? RetryAt = null, bool Sent = false, string? Request = null, DateTimeOffset? Boot = null, bool Restarting = false);
+sealed record Progress(int RunNo, string State, int? Code, string? Message, DateTimeOffset At, int Attempts = 0, DateTimeOffset? RetryAt = null, bool Sent = false, string? Request = null, DateTimeOffset? Boot = null, bool Restarting = false, DateTimeOffset? Done = null, DateTimeOffset? EarlyAt = null);
 sealed record SoftwareFile(SoftwarePolicy? Policy, Dictionary<int, Progress> Items);
 
 /// <summary>One line in Software Center.</summary>
@@ -33,7 +33,7 @@ sealed partial class SoftwareJson : JsonSerializerContext;
 /// Carries out deployments: checks what is installed, waits for deadlines and maintenance windows, downloads, installs, checks again and reports.
 /// It works from the last policy on disk, so deadlines also hold while the site server is away.
 /// </summary>
-sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> connect, Func<ContentAccess, ContentLocation, IContentSource> open, Action<string> log, Func<int, CancellationToken, Task<bool>>? begin = null)
+sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> connect, Func<ContentAccess, ContentLocation, IContentSource> open, Action<string> log, Func<int, CancellationToken, Task<bool>>? begin = null, Func<double>? spread = null)
 {
     static readonly TimeSpan Recheck = TimeSpan.FromHours(6);
     readonly Lock _gate = new();
@@ -42,8 +42,10 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
     readonly ChunkStore _store = new(Path.Combine(dir, "cache", "parts"));
     SoftwareFile _state = new(null, []);
     string _policy = "";
+    CancellationTokenSource? _early;
+    readonly List<(Deployment Deployment, List<Content> Content)> _ahead = [];
 
-    static string Text(SoftwarePolicy p) => JsonSerializer.Serialize(p with { Deployments = p.Deployments.Select(d => d.Sequence is null ? d with { DoneRun = 0 } : d).ToArray() }, ProtocolJson.Default.SoftwarePolicy);
+    static string Text(SoftwarePolicy p) => JsonSerializer.Serialize(p with { Deployments = p.Deployments.Select(d => d.Sequence is null ? d with { DoneRun = 0, DoneAt = null } : d).ToArray() }, ProtocolJson.Default.SoftwarePolicy);
 
     public void Load()
     {
@@ -75,6 +77,7 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
             foreach (var d in policy.Deployments)
                 if (_state.Items.GetValueOrDefault(d.Id) is { } i && i.RunNo == d.RunNo) items[d.Id] = i.State == SoftwareStates.Failed || retry ? i with { Attempts = 0, RetryAt = null } : i;
             _state = new(policy, items);
+            _early?.Cancel();
         }
         Save();
         Signal();
@@ -90,6 +93,7 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
             var d = _state.Policy!.Deployments.First(x => x.Id == id);
             var i = _state.Items.GetValueOrDefault(id) ?? new(d.RunNo, SoftwareStates.Available, null, null, machine.Now);
             _state.Items[id] = i with { Request = uninstall ? "uninstall" : "install", State = SoftwareStates.Waiting, Message = "Waiting to start.", Attempts = 0, RetryAt = null };
+            _early?.Cancel();
         }
         log($"Software Center asked to {(uninstall ? "uninstall" : "install")} deployment {id}.");
         Save();
@@ -139,6 +143,7 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
     public async Task<DateTimeOffset> Pass(CancellationToken stop)
     {
         _next = machine.Now + Recheck;
+        _ahead.Clear();
         SoftwarePolicy? policy;
         lock (_gate) policy = _state.Policy;
         if (policy is null) return _next;
@@ -151,6 +156,7 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
         }
         CleanCache(policy);
         await Send(stop);
+        await Ahead(stop);
         return _next;
     }
 
@@ -198,8 +204,16 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
 
         if (d.Program is { } program)
         {
-            if (i.State is SoftwareStates.Succeeded or SoftwareStates.RestartNeeded || i.State == "" && d.DoneRun >= d.RunNo) { Set(d, SoftwareStates.Succeeded, i.Message, i.Code); return; }
-            if (!Due(p, d, i, program.TimeoutMinutes)) return;
+            var turn = d.Repeat is { } rule && d.Deadline is { } first && first <= machine.Now ? RepeatCalendar.Look(rule, first, machine.Now, machine.Zone) : ((DateTimeOffset Last, DateTimeOffset Next)?)null;
+            if (turn is { } t) WakeAt(t.Next);
+            if (i.State is SoftwareStates.Succeeded or SoftwareStates.RestartNeeded || i.State == "" && d.DoneRun >= d.RunNo)
+            {
+                if (turn is null || (i.Done ?? d.DoneAt) >= turn.Value.Last) { Set(d, SoftwareStates.Succeeded, i.Message, i.Code); return; }
+                i = i with { State = "" }; // its next turn has come
+            }
+            else if (turn is not null && i.State == SoftwareStates.Failed && i.At < turn.Value.Last) i = i with { RetryAt = null };
+            List<Content> files = d.Early && program.Manifest is { } file ? [new(program.Package, file, program.Size)] : [];
+            if (!Due(p, d, i, program.TimeoutMinutes, files)) return;
             await Attempt(d, stop, async () => Finished(await Execute(d, program.Package, true, program.Manifest, program.Size, program.Command, program.TimeoutMinutes, stop), program.SuccessCodes, program.RestartCodes));
             return;
         }
@@ -222,7 +236,9 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
         bool present;
         try { present = await Detect(type, stop); } catch (DetectionException e) { Fail(d, e.Message); return; }
         if (present) { Set(d, SoftwareStates.Succeeded, null, i.State is SoftwareStates.Succeeded or SoftwareStates.RestartNeeded ? i.Code : null, x => x with { Request = null, Attempts = 0, RetryAt = null }); return; }
-        if (!Due(p, d, i, type.TimeoutMinutes)) return;
+        List<Content> parts = [];
+        if (d.Early && d.Required && i.Request is null) try { await Needed(p, app, type, facts, parts, [], stop); } catch (DetectionException) { }
+        if (!Due(p, d, i, type.TimeoutMinutes, parts)) return;
         await Attempt(d, stop, () => Install(p, d, app, type, facts, [], stop));
     }
 
@@ -251,19 +267,78 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
         : t.Needs.MinMemoryMb > f.MemoryMb ? $"Needs {t.Needs.MinMemoryMb} MB of memory." : t.Needs.MinDiskMb > f.FreeDiskMb ? $"Needs {t.Needs.MinDiskMb} MB of free disk space." : null;
 
     /// <summary>Is it time to act? If not, says why and when it will be.</summary>
-    bool Due(SoftwarePolicy p, Deployment d, Progress i, int minutes)
+    /// <param name="files">What it will need. If the deployment allows it, this is downloaded while it waits.</param>
+    bool Due(SoftwarePolicy p, Deployment d, Progress i, int minutes, List<Content>? files = null)
     {
         var now = machine.Now;
+        bool Wait(string why)
+        {
+            var here = files is { Count: > 0 } && files.All(f => File.Exists(Folder(f.Manifest) + ".ready"));
+            Set(d, SoftwareStates.Waiting, why + (here ? Here : ""));
+            if (files is { Count: > 0 } && !here) _ahead.Add((d, files));
+            return false;
+        }
         if (i.RetryAt > now) { WakeAt(i.RetryAt.Value); return false; }
         if (i.Request is not null) return true;
         if (!d.Required) { Set(d, i.State == SoftwareStates.Failed ? i.State : SoftwareStates.Available, i.State == SoftwareStates.Failed ? i.Message : null, i.State == SoftwareStates.Failed ? i.Code : null); return false; }
-        if (d.Deadline > now) { WakeAt(d.Deadline.Value); Set(d, SoftwareStates.Waiting, "Waiting for the deadline."); return false; }
+        if (d.Deadline > now) { WakeAt(d.Deadline.Value); return Wait("Waiting for the deadline."); }
         if (d.AnyTime || p.Windows.Length == 0) return true;
         var (open, next) = WindowCalendar.Look(p.Windows, now, machine.Zone, minutes);
         if (open) return true;
         if (next is { } at) WakeAt(at);
-        Set(d, SoftwareStates.Waiting, next is null ? $"No maintenance window is long enough for the longest run time of {minutes} minutes." : "Waiting for a maintenance window.");
-        return false;
+        return Wait(next is null ? $"No maintenance window is long enough for the longest run time of {minutes} minutes." : "Waiting for a maintenance window.");
+    }
+
+    // ---- Downloading ahead ----
+
+    const string Here = " The files are already here.";
+    sealed record Content(string Name, string Manifest, long Size);
+
+    /// <summary>The files of an application and of everything it needs that is not installed yet.</summary>
+    async Task Needed(SoftwarePolicy p, AppDef app, AppType type, MachineFacts facts, List<Content> list, HashSet<int> seen, CancellationToken stop)
+    {
+        if (!seen.Add(app.Id)) return;
+        if (type.Manifest is { } m) list.Add(new(app.Name, m, type.Size));
+        foreach (var id in app.Needs)
+            if (p.Apps.FirstOrDefault(a => a.Id == id) is { } need && need.Types.FirstOrDefault(t => Problem(t, facts) is null) is { } fit && await Installed(need, stop) is null) await Needed(p, need, fit, facts, list, seen, stop);
+    }
+
+    /// <summary>Uses the time until something is due. Every computer starts at a slightly different moment, and anything more urgent interrupts it; what was downloaded stays.</summary>
+    async Task Ahead(CancellationToken stop)
+    {
+        foreach (var (d, files) in _ahead.ToArray())
+        {
+            var now = machine.Now;
+            var i = Item(d);
+            if (i.State != SoftwareStates.Waiting) continue;
+            if (i.EarlyAt is not { } at)
+            {
+                var room = d.Deadline > now ? Math.Min(30, (d.Deadline.Value - now).TotalMinutes / 2) : 0;
+                at = now.AddMinutes(room * (spread ?? Random.Shared.NextDouble)());
+                Set(d, i.State, i.Message, i.Code, x => x with { EarlyAt = at });
+            }
+            if (at > now) { WakeAt(at); continue; }
+            if (_next <= now) return;
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop);
+            var left = _next - now;
+            limit.CancelAfter(left < TimeSpan.FromHours(6) ? left : TimeSpan.FromHours(6));
+            lock (_gate) { if (_state.Policy?.Deployments.Contains(d) != true) { _next = now; return; } _early = limit; }
+            try
+            {
+                foreach (var f in files) await Fetch(d, f.Name, f.Manifest, f.Size, limit.Token);
+                Set(d, SoftwareStates.Waiting, i.Message + Here);
+            }
+            catch (OperationCanceledException) when (!stop.IsCancellationRequested) { Set(d, SoftwareStates.Waiting, i.Message); _next = machine.Now; return; }
+            catch (Exception e) when (e is SiteException or HttpRequestException or IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                log($"The files of deployment {d.Id} cannot be downloaded ahead yet: {(e is SiteException ? e : e.GetBaseException()).Message}");
+                var again = machine.Now.AddHours(1);
+                WakeAt(again);
+                Set(d, SoftwareStates.Waiting, i.Message, null, x => x with { EarlyAt = again });
+            }
+            finally { lock (_gate) _early = null; }
+            await Send(stop);
+        }
     }
 
     void AskRestart(SoftwarePolicy p, Deployment d, Progress i)
@@ -289,17 +364,33 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
     sealed record Result(string State, int? Code, string? Message, bool Later = false);
     sealed class DetectionException(string message) : Exception(message);
 
+    bool _working;
+    DateTimeOffset _heldUntil;
+    /// <summary>Keeps new installations from starting, because the agent is about to be replaced. Refused while one runs.</summary>
+    public bool Hold(TimeSpan time) { lock (_gate) { if (_working) return false; _heldUntil = machine.Now + time; return true; } }
+
     async Task Attempt(Deployment d, CancellationToken stop, Func<Task<Result>> work)
     {
+        lock (_gate)
+        {
+            if (_heldUntil > machine.Now && _heldUntil < machine.Now.AddHours(1)) { WakeAt(_heldUntil); return; }
+            _working = true;
+        }
+        try { await AttemptNow(d, stop, work); } finally { lock (_gate) _working = false; }
+    }
+
+    async Task AttemptNow(Deployment d, CancellationToken stop, Func<Task<Result>> work)
+    {
         Result r;
+        var began = machine.Now;
         try { r = await work(); }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { throw; }
         catch (Exception e) when (e is DetectionException or TimeoutException or IOException or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception or InvalidOperationException) { r = new(SoftwareStates.Failed, null, e.Message); }
         catch (Exception e) when (e is SiteException or HttpRequestException or OperationCanceledException) { r = new(SoftwareStates.Waiting, null, "The files cannot be downloaded yet: " + (e is SiteException ? e : e.GetBaseException()).Message, true); }
         if (r.State == SoftwareStates.Failed) Fail(d, r.Message, r.Code);
         else if (r.Later) { var at = machine.Now.AddMinutes(5); WakeAt(at); Set(d, r.State, r.Message, r.Code, x => x with { RetryAt = at }); }
-        else if (r.State == SoftwareStates.RestartNeeded) { Set(d, r.State, r.Message, r.Code, x => x with { Boot = machine.BootTime, Request = null }); if (_state.Policy is { } p) AskRestart(p, d, Item(d)); }
-        else Set(d, r.State, r.Message, r.Code, x => x with { Request = null, Attempts = 0, RetryAt = null });
+        else if (r.State == SoftwareStates.RestartNeeded) { Set(d, r.State, r.Message, r.Code, x => x with { Boot = machine.BootTime, Request = null, Done = began }); if (_state.Policy is { } p) AskRestart(p, d, Item(d)); }
+        else Set(d, r.State, r.Message, r.Code, x => x with { Request = null, Attempts = 0, RetryAt = null, Done = r.State == SoftwareStates.Succeeded ? began : x.Done });
         log($"Deployment {d.Id}: {r.State}{(r.Code is { } c ? $" (code {c})" : "")}. {r.Message}");
         await Send(stop);
     }
@@ -382,7 +473,7 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
         else Directory.CreateDirectory(folder);
         Set(d, SoftwareStates.Running, name);
         await Send(stop);
-    log($"Running the command for {name}.");
+        log($"Running the command for {name}.");
         return await machine.Run(command, folder, TimeSpan.FromMinutes(minutes), stop);
     }
 
@@ -483,5 +574,25 @@ static class WindowCalendar
                 if (start > now && (next is null || start < next)) next = start;
             }
         return (false, next);
+    }
+}
+
+static class RepeatCalendar
+{
+    /// <summary>The latest turn that has begun, and the one after it. Turns that were missed are not made up for one by one.</summary>
+    public static (DateTimeOffset Last, DateTimeOffset Next) Look(RepeatRule rule, DateTimeOffset first, DateTimeOffset now, TimeZoneInfo zone)
+    {
+        var start = TimeZoneInfo.ConvertTime(first, zone).DateTime;
+        var every = Math.Max(1, rule.Every);
+        DateTimeOffset Turn(int n)
+        {
+            var local = rule.Unit switch { "months" => start.AddMonths(n * every), "weeks" => start.AddDays(7 * n * every), _ => start.AddDays(n * every) };
+            while (zone.IsInvalidTime(local)) local = local.AddMinutes(15); // the hour that is skipped in spring
+            return new(local, zone.GetUtcOffset(local));
+        }
+        var days = (now - first).TotalDays / every;
+        var n = Math.Max(0, (int)(days / (rule.Unit switch { "months" => 31, "weeks" => 7, _ => 1 })) - 1); // at or before the right one
+        while (Turn(n + 1) <= now) n++;
+        return (Turn(n), Turn(n + 1));
     }
 }

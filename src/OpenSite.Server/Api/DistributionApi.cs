@@ -8,7 +8,7 @@ using OpenSite.Protocol;
 
 namespace OpenSite.Server.Api;
 
-public sealed record DpInput(string? HostName, int Port, int? LimitMbps, int? HoursStart, int? HoursEnd, int ValidateDays, int[]? GroupIds, int[]? BoundaryGroupIds, bool Pxe = false, int PxeDelay = 0);
+public sealed record DpInput(string? HostName, int Port, int? LimitMbps, int? HoursStart, int? HoursEnd, int ValidateDays, int[]? GroupIds, int[]? BoundaryGroupIds, bool Pxe = false, int PxeDelay = 0, bool AutoUpgrade = true);
 public sealed record DpInstallInput(string? Platform, string? Content, RemoteLogin? Login);
 public sealed record RemoteCheckInput(string? Platform, string? Host, RemoteLogin? Login);
 public sealed record AgentPushInput(string[]? Hosts, bool AllowReplace, RemoteLogin? Login);
@@ -87,7 +87,7 @@ public static partial class DistributionApi
             await using var db = await data.Open();
             var free = ContentDownload.FreeSpace(library.Store.Root) ?? (0, 0);
             return await db.QueryAsync("""
-                select d.id, s.host_name as "hostName", d.port, d.built_in as "builtIn", s.platform, s.version, d.limit_mbps as "limitMbps", d.hours_start as "hoursStart", d.hours_end as "hoursEnd", d.validate_days as "validateDays", d.uid, d.pxe, d.pxe_delay as "pxeDelay", d.pxe_status as "pxeStatus",
+                select d.id, s.host_name as "hostName", d.port, d.built_in as "builtIn", s.platform, s.version, d.limit_mbps as "limitMbps", d.hours_start as "hoursStart", d.hours_end as "hoursEnd", d.validate_days as "validateDays", d.uid, d.pxe, d.pxe_delay as "pxeDelay", d.pxe_status as "pxeStatus", d.auto_upgrade as "autoUpgrade", d.upgrade_error as "upgradeError",
                     case when d.built_in then @free else d.free_bytes end as "freeBytes", case when d.built_in then @total else d.total_bytes end as "totalBytes", case when d.built_in then s.last_seen else d.last_seen end as "lastSeen",
                     case when d.built_in then 'Online' when i.state = 'Running' then 'Installing' when d.key_hash is null then case when i.state = 'Failed' then 'Install failed' else 'Not installed' end when d.last_seen > now() - interval '3 minutes' then 'Online' else 'Offline' end as status,
                     coalesce(p.targets, 0) as targets, coalesce(p.complete, 0) as complete, coalesce(p.failed, 0) as failed, coalesce(i.log, '') as "installLog",
@@ -96,7 +96,7 @@ public static partial class DistributionApi
                 from distribution_point d join site_system s on s.id = d.system_id left join lateral (select state, log from remote_install i where i.dp_id = d.id order by i.id desc limit 1) i on true
                     left join (select dp_id, count(*)::int as targets, (count(*) filter (where state in ('Complete', 'Validating')))::int as complete, (count(*) filter (where state = 'Failed'))::int as failed from package_status group by 1) p on p.dp_id = d.id order by s.host_name
                 """, new { free = free.Free, total = free.Total });
-        }).Needs(Permissions.SiteRead);
+        }).Needs(Permissions.SiteRead).Limited(Limit.Open);
 
         api.MapGet("/distribution-points/{id:int}/content", async (int id, Database data) =>
         {
@@ -104,7 +104,7 @@ public static partial class DistributionApi
             return await db.QueryAsync("""
                 select p.id, trim(p.name || ' ' || p.version) as name, s.state, s.done_bytes as "doneBytes", s.size, s.message, s.changed_at as "changedAt", s.validated_at as "validatedAt" from package_status s join package p on p.id = s.package_id where s.dp_id = @id order by 2
                 """, new { id });
-        }).Needs(Permissions.SiteRead);
+        }).Needs(Permissions.SiteRead).Limited(Limit.Open);
 
         api.MapPost("/distribution-points", async (DpInput r, HttpContext c, Database data) =>
         {
@@ -118,7 +118,7 @@ public static partial class DistributionApi
                 if (await db.ExecuteScalarAsync<bool>("select exists (select 1 from distribution_point d join site_system s on s.id = d.system_id where d.built_in and lower(s.host_name) = lower(@HostName))", r, tx)) return Auth.Problem(409, "The site server already is a distribution point.");
                 var system = await db.ExecuteScalarAsync<int>("insert into site_system as s (host_name, platform, version, last_seen) values (@HostName, '', '', '-infinity') on conflict (lower(host_name)) do update set host_name = s.host_name returning id", r, tx);
                 await db.ExecuteAsync("insert into site_system_role values (@system, 'Distribution point') on conflict do nothing", new { system }, tx);
-                var id = await db.ExecuteScalarAsync<int>("insert into distribution_point (system_id, port, limit_mbps, hours_start, hours_end, validate_days, pxe, pxe_delay) values (@system, @Port, @LimitMbps, @HoursStart, @HoursEnd, @ValidateDays, @Pxe, @PxeDelay) returning id", new { system, r.Port, r.LimitMbps, r.HoursStart, r.HoursEnd, r.ValidateDays, r.Pxe, r.PxeDelay }, tx);
+                var id = await db.ExecuteScalarAsync<int>("insert into distribution_point (system_id, port, limit_mbps, hours_start, hours_end, validate_days, pxe, pxe_delay, auto_upgrade) values (@system, @Port, @LimitMbps, @HoursStart, @HoursEnd, @ValidateDays, @Pxe, @PxeDelay, @AutoUpgrade) returning id", new { system, r.AutoUpgrade, r.Port, r.LimitMbps, r.HoursStart, r.HoursEnd, r.ValidateDays, r.Pxe, r.PxeDelay }, tx);
                 await Link(db, tx, id, r);
                 await c.Audit(db, "Add distribution point", "Distribution point", r.HostName!, tx: tx);
                 await tx.CommitAsync();
@@ -131,7 +131,7 @@ public static partial class DistributionApi
             if (Check(r) is { } no) return Auth.Problem(400, no);
             await using var db = await data.Open();
             await using var tx = await db.BeginTransactionAsync();
-            if (await db.ExecuteScalarAsync<string?>("update distribution_point d set limit_mbps = @LimitMbps, hours_start = @HoursStart, hours_end = @HoursEnd, validate_days = @ValidateDays, pxe = @Pxe, pxe_delay = @PxeDelay from site_system s where s.id = d.system_id and d.id = @id returning s.host_name", new { id, r.LimitMbps, r.HoursStart, r.HoursEnd, r.ValidateDays, r.Pxe, r.PxeDelay }, tx) is not { } name) return Auth.Problem(404, "The distribution point no longer exists.");
+            if (await db.ExecuteScalarAsync<string?>("update distribution_point d set limit_mbps = @LimitMbps, hours_start = @HoursStart, hours_end = @HoursEnd, validate_days = @ValidateDays, pxe = @Pxe, pxe_delay = @PxeDelay, auto_upgrade = @AutoUpgrade from site_system s where s.id = d.system_id and d.id = @id returning s.host_name", new { id, r.AutoUpgrade, r.LimitMbps, r.HoursStart, r.HoursEnd, r.ValidateDays, r.Pxe, r.PxeDelay }, tx) is not { } name) return Auth.Problem(404, "The distribution point no longer exists.");
             await Link(db, tx, id, r);
             await c.Audit(db, "Change distribution point", "Distribution point", name, tx: tx);
             await tx.CommitAsync();
@@ -197,7 +197,7 @@ public static partial class DistributionApi
                 select g.id, g.name, g.description, array(select m.dp_id from dp_group_member m where m.group_id = g.id) as "dpIds", array(select s.host_name from dp_group_member m join distribution_point d on d.id = m.dp_id join site_system s on s.id = d.system_id where m.group_id = g.id order by 1) as members,
                     array(select trim(p.name || ' ' || p.version) from package_dp_group t join package p on p.id = t.package_id where t.group_id = g.id order by 1) as packages from dp_group g order by g.name
                 """);
-        }).Needs(Permissions.SiteRead);
+        }).Needs(Permissions.SiteRead).Limited(Limit.Open);
 
         api.MapPost("/dp-groups", (DpGroupInput r, HttpContext c, Database data, DpNotifier notifier) => SaveGroup(null, r, c, data, notifier)).Needs(Permissions.ContentManage);
         api.MapPut("/dp-groups/{id:int}", (int id, DpGroupInput r, HttpContext c, Database data, DpNotifier notifier) => SaveGroup(id, r, c, data, notifier)).Needs(Permissions.ContentManage);
@@ -257,7 +257,7 @@ public static partial class DistributionApi
                 select g.id, g.name, g.description, g.built_in, g.use_default, array(select m.dp_id from boundary_group_dp m where m.group_id = g.id), array(select s.host_name from boundary_group_dp m join distribution_point d on d.id = m.dp_id join site_system s on s.id = d.system_id where m.group_id = g.id order by 1)
                 from boundary_group g order by g.built_in desc, g.name
                 """)).Select(g => new { g.Id, g.Name, g.Description, g.BuiltIn, g.UseDefault, g.DpIds, g.Points, Boundaries = boundaries[g.Id] });
-        }).Needs(Permissions.SiteRead);
+        }).Needs(Permissions.SiteRead).Limited(Limit.Open);
 
         api.MapPost("/boundary-groups", (BoundaryGroupInput r, HttpContext c, Database data) => SaveBoundaries(null, r, c, data)).Needs(Permissions.ContentManage);
         api.MapPut("/boundary-groups/{id:int}", (int id, BoundaryGroupInput r, HttpContext c, Database data) => SaveBoundaries(id, r, c, data)).Needs(Permissions.ContentManage);
@@ -274,7 +274,7 @@ public static partial class DistributionApi
             if (string.IsNullOrWhiteSpace(r.Address) && string.IsNullOrWhiteSpace(r.AdSite) || !string.IsNullOrWhiteSpace(r.Address) && !IPAddress.TryParse(r.Address, out _)) return Auth.Problem(400, "Enter the IP address of a computer.");
             await using var db = await data.Open();
             return Results.Ok((await ContentLocator.Find(db, [r.Address ?? ""], r.AdSite, r.PackageId)).Select(x => new { x.Id, x.Host, x.Port, x.Groups }));
-        }).Needs(Permissions.SiteRead);
+        }).Needs(Permissions.SiteRead).Limited(Limit.Open);
     }
 
     static Task<IResult> SaveBoundaries(int? id, BoundaryGroupInput r, HttpContext c, Database data) => Guarded("A boundary group with this name already exists.", async () =>

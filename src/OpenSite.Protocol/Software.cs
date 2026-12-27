@@ -15,9 +15,12 @@ public sealed record AppDef(int Id, string Name, string Publisher, string Versio
 public sealed record ProgramDef(int Id, string Name, string Package, string? Manifest, long Size, string Command, int TimeoutMinutes, int[] SuccessCodes, int[] RestartCodes);
 /// <summary>
 /// Exactly one of App, Program and Sequence is set. RunNo goes up when an administrator asks to run it again; DoneRun is the last run that the site knows has finished,
-/// so a program does not run twice after the agent was reinstalled.
+/// so a program does not run twice after the agent was reinstalled. DoneAt is when that was. Early downloads the files before the deadline.
 /// </summary>
-public sealed record Deployment(int Id, int? App, ProgramDef? Program, bool Uninstall, bool Required, DateTimeOffset Available, DateTimeOffset? Deadline, bool AnyTime, bool Restart, bool Quiet, int RunNo, int DoneRun, SequenceDef? Sequence = null);
+public sealed record Deployment(int Id, int? App, ProgramDef? Program, bool Uninstall, bool Required, DateTimeOffset Available, DateTimeOffset? Deadline, bool AnyTime, bool Restart, bool Quiet, int RunNo, int DoneRun, SequenceDef? Sequence = null,
+    RepeatRule? Repeat = null, bool Early = false, DateTimeOffset? DoneAt = null);
+/// <summary>For programs: runs again every so many days, weeks or months, counted from the deadline in the computer's own time.</summary>
+public sealed record RepeatRule(string Unit, int Every);
 /// <summary>A task sequence that starts from Windows. Erases means that nothing on the disk survives it.</summary>
 public sealed record SequenceDef(string Name, string Description, bool Erases, bool Captures = false);
 /// <summary>Weekly maintenance window in the computer's own time. Days: 1 is Sunday, 2 Monday, 4 Tuesday and so on. Start is minutes after midnight.</summary>

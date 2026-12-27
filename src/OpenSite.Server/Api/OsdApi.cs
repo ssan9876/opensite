@@ -52,7 +52,7 @@ public static class OsdApi
             {
                 i.Id, packageId = i.Package, i.Name, i.Description, i.BootIndex, editions = JsonSerializer.Deserialize<WimEdition[]>(i.Editions, JsonSerializerOptions.Web), i.Source, i.Inner, i.Status, i.Error, i.ReadBytes, i.CreatedBy, i.CreatedAt, version = i.Number, i.Size, i.Targets, i.Complete, i.Failed, i.Sequences
             });
-        }).Needs(Permissions.OsdRead);
+        }).Needs(Permissions.OsdRead).Limited(Limit.Open);
 
         // What can be imported from a file: the file itself, or the images inside an ISO
         api.MapGet("/image-source", (string path, Database data, ContentLibrary library) => Guarded(async () =>
@@ -162,7 +162,7 @@ public static class OsdApi
                     array(select o.name from task_sequence_use u join os_image o on o.id = u.image_id where u.sequence_id = s.id order by 1) as images
                 from task_sequence s join os_image i on i.id = s.boot_image_id order by s.name
                 """);
-        }).Needs(Permissions.OsdRead);
+        }).Needs(Permissions.OsdRead).Limited(Limit.Open);
 
         api.MapGet("/task-sequences/{id:int}", async (int id, Database data) =>
         {
@@ -180,7 +180,7 @@ public static class OsdApi
                     select trim(p.name || ' ' || p.version) from package p join want using (id) where not exists (select 1 from package_status s where s.package_id = p.id and s.state in ('Complete', 'Validating')) order by 1
                     """, new { id })
             });
-        }).Needs(Permissions.OsdRead);
+        }).Needs(Permissions.OsdRead).Limited(Limit.Open);
 
         api.MapPost("/task-sequences", (SequenceInput r, HttpContext c, Database data, Pki pki) => SaveSequence(null, r, c, data, pki)).Needs(Permissions.OsdManage);
         api.MapPut("/task-sequences/{id:int}", (int id, SequenceInput r, HttpContext c, Database data, Pki pki) => SaveSequence(id, r, c, data, pki)).Needs(Permissions.OsdManage);
@@ -260,30 +260,30 @@ public static class OsdApi
             var names = (await db.QueryAsync<string>($"select name from device where id in ({Exposed}) order by name", new { CollectionId = collectionId })).ToList();
             var c = await db.QuerySingleOrDefaultAsync<(bool Unknown, int Members, int Max)?>("select unknown, (select count(*)::int from collection_member m where m.collection_id = c.id), (select max_required from osd_settings) from collection c where id = @collectionId", new { collectionId });
             return c is null ? Auth.Problem(404, "The collection no longer exists.") : Results.Ok(new { devices = names.Count, names = names.Take(50), unknown = c.Value.Unknown, isProtected = c.Value.Members - names.Count, max = c.Value.Max });
-        }).Needs(Permissions.OsdRead);
+        }).Needs(Permissions.OsdRead).Limited(Limit.Collection);
 
-        api.MapPost("/osd-deployments", (OsdDeploymentInput r, HttpContext c, Database data, Notifier notifier) => SaveDeployment(null, r, c, data, notifier)).Needs(Permissions.OsdDeploy);
-        api.MapPut("/osd-deployments/{id:int}", (int id, OsdDeploymentInput r, HttpContext c, Database data, Notifier notifier) => SaveDeployment(id, r, c, data, notifier)).Needs(Permissions.OsdDeploy);
+        api.MapPost("/osd-deployments", (OsdDeploymentInput r, HttpContext c, Database data, Notifier notifier) => SaveDeployment(null, r, c, data, notifier)).Needs(Permissions.OsdDeploy).Limited(Limit.Self);
+        api.MapPut("/osd-deployments/{id:int}", (int id, OsdDeploymentInput r, HttpContext c, Database data, Notifier notifier) => SaveDeployment(id, r, c, data, notifier)).Needs(Permissions.OsdDeploy).Limited(Limit.Deployment);
         api.MapDelete("/osd-deployments/{id:int}", async (int id, HttpContext c, Database data) =>
         {
             await using var db = await data.Open();
             if (await db.QuerySingleOrDefaultAsync<(string, string)?>("delete from deployment d using task_sequence s, collection l where s.id = d.sequence_id and l.id = d.collection_id and d.id = @id returning s.name, l.name", new { id }) is not { } d) return Auth.Problem(404, "The deployment no longer exists.");
             await c.Audit(db, "Delete deployment", "Deployment", $"{d.Item1} to {d.Item2}");
             return Results.NoContent();
-        }).Needs(Permissions.OsdDeploy);
+        }).Needs(Permissions.OsdDeploy).Limited(Limit.Deployment);
 
-        api.MapGet("/osd-runs", async (Database data) =>
+        api.MapGet("/osd-runs", async (HttpContext c, Database data) =>
         {
             await using var db = await data.Open();
             return await db.QueryAsync("""
-                select r.id, r.device_id as "deviceId", d.name as device, r.sequence_name as sequence, r.state as status, r.repeat, r.step, r.steps, r.message, r.percent, r.addresses, r.started_at as "startedAt", r.changed_at as "changedAt" from osd_run r join device d on d.id = r.device_id order by r.started_at desc limit 1000
-                """);
-        }).Needs(Permissions.MonitoringRead);
+                select r.id, r.device_id as "deviceId", d.name as device, r.sequence_name as sequence, r.state as status, r.repeat, r.step, r.steps, r.message, r.percent, r.addresses, r.started_at as "startedAt", r.changed_at as "changedAt" from osd_run r join device d on d.id = r.device_id where device_in_scope(d.id, @Scope) order by r.started_at desc limit 1000
+                """, new { c.User().Scope });
+        }).Needs(Permissions.MonitoringRead).Limited(Limit.Self);
         api.MapGet("/osd-runs/{id:guid}/log", async (Guid id, Database data) =>
         {
             await using var db = await data.Open();
             return await db.ExecuteScalarAsync<string?>("select log from osd_run where id = @id", new { id }) is { } log ? Results.Ok(new { log }) : Auth.Problem(404, "This run no longer exists.");
-        }).Needs(Permissions.MonitoringRead);
+        }).Needs(Permissions.MonitoringRead).Limited(Limit.Run);
 
         // A computer gets a required task sequence once. This lets it start again, or gives up on one that hangs.
         api.MapPost("/devices/{id:int}/allow-osd", async (int id, HttpContext c, Database data) =>
@@ -294,7 +294,7 @@ public static class OsdApi
             await db.ExecuteAsync("delete from deployment_status s using deployment d where d.id = s.deployment_id and d.sequence_id is not null and s.device_id = @id", new { id });
             await c.Audit(db, "Allow deployment again", "Device", await db.ExecuteScalarAsync<string>("select name from device where id = @id", new { id }) ?? "");
             return Results.NoContent();
-        }).Needs(Permissions.OsdDeploy);
+        }).Needs(Permissions.OsdDeploy).Limited(Limit.Device);
     }
 
     static Task<IResult> SaveDeployment(int? id, OsdDeploymentInput r, HttpContext c, Database data, Notifier notifier) => Guarded(async () =>
@@ -304,8 +304,9 @@ public static class OsdApi
         await CollectionEvaluator.Hold(db, tx); // the number that was confirmed must still be the number when this is saved
         var collection = r.CollectionId;
         if (id is not null) { if (await db.ExecuteScalarAsync<int?>("select collection_id from deployment where id = @id and sequence_id is not null", new { id }, tx) is not { } own) return Auth.Problem(404, "The deployment no longer exists."); collection = own; }
+        if (await c.Outside(db, collections: [collection], tx: tx) is { } no) return no;
         var enabled = r.Enabled ?? true;
-        if (await db.QuerySingleOrDefaultAsync<(string Name, bool Unknown)?>("select name, unknown from collection where id = @collection", new { collection }, tx) is not { } target) return Auth.Problem(400, "Choose a collection.");
+        if (await db.QuerySingleOrDefaultAsync<(string Name, bool Unknown)?>("select name, unknown from collection where id = @collection and not users", new { collection }, tx) is not { } target) return Auth.Problem(400, "Choose a collection.");
         var devices = await db.ExecuteScalarAsync<int>($"select count(*)::int from ({Exposed}) x", new { CollectionId = collection }, tx);
         var chosen = id is null ? r.SequenceId : await db.ExecuteScalarAsync<int?>("select sequence_id from deployment where id = @id", new { id }, tx);
         if (await db.QuerySingleOrDefaultAsync<(bool Erases, bool InWindows, bool Captures)?>("select erases, in_windows, captures from task_sequence where id = @chosen for share", new { chosen }, tx) is not { } shape) return Auth.Problem(400, "Choose a task sequence.");
@@ -345,7 +346,7 @@ public static class OsdApi
         {
             await using var db = await data.Open();
             return await db.QuerySingleAsync("""select id, 'Operating System Deployment' as name, unknown_computers as "unknownComputers", password is not null as "hasPassword", max_required as "maxRequired", command_prompt as "commandPrompt", run_hours as "runHours" from osd_settings""");
-        }).Needs(Permissions.OsdRead);
+        }).Needs(Permissions.OsdRead).Limited(Limit.Open);
 
         api.MapPut("/osd-settings", async (OsdSettingsInput r, HttpContext c, Database data, Pki pki) =>
         {
@@ -377,7 +378,7 @@ public static class OsdApi
             var id = await db.ExecuteScalarAsync<int>("insert into device (name, hardware_id, macs) values (@name, @hardware, @macs) returning id", new { name, hardware, macs }, tx);
             if (r.CollectionId is { } to)
             {
-                if (await db.ExecuteScalarAsync<bool?>("select built_in from collection where id = @to", new { to }, tx) is not false) return Auth.Problem(400, "Choose a collection that is not built in.");
+                if (await db.ExecuteScalarAsync<bool?>("select built_in or users from collection where id = @to", new { to }, tx) is not false) return Auth.Problem(400, "Choose a collection that is not built in.");
                 await db.ExecuteAsync("insert into collection_rule (collection_id, kind, device_id) values (@to, 'direct', @id)", new { to, id }, tx);
             }
             await CollectionEvaluator.Run(db, tx);
@@ -389,7 +390,7 @@ public static class OsdApi
         api.MapPut("/collections/{id:int}/protected", async (int id, ProtectInput r, HttpContext c, Database data) =>
         {
             await using var db = await data.Open();
-            if (await db.ExecuteScalarAsync<string?>("update collection set protected = @Protected where id = @id and not unknown returning name", new { id, r.Protected }) is not { } name) return Auth.Problem(400, "This collection cannot be protected.");
+            if (await db.ExecuteScalarAsync<string?>("update collection set protected = @Protected where id = @id and not unknown and not users returning name", new { id, r.Protected }) is not { } name) return Auth.Problem(400, "This collection cannot be protected.");
             await c.Audit(db, r.Protected ? "Protect collection" : "Remove collection protection", "Collection", name);
             return Results.NoContent();
         }).Needs(Permissions.OsdDeploy);

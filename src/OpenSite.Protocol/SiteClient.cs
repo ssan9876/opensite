@@ -152,6 +152,13 @@ public sealed class SiteClient : IDisposable, IContentSource
         return await a.Content.ReadAsByteArrayAsync(ct);
     }
 
+    public async Task DownloadTo(string name, Stream to, CancellationToken ct = default)
+    {
+        using var a = await _http.GetAsync("../download/" + name, HttpCompletionOption.ResponseHeadersRead, ct);
+        await Check(a, ct);
+        await a.Content.CopyToAsync(to, ct);
+    }
+
     /// <summary>The site's clock, read without any check. Certificates cannot be checked while the computer's own clock is wrong.</summary>
     public static async Task<DateTimeOffset?> Clock(string server, int port, CancellationToken ct)
     {

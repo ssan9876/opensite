@@ -109,6 +109,7 @@ public static class DpApi
             update distribution_point set free_bytes = @FreeBytes, total_bytes = @TotalBytes, port = case when @Port between 1 and 65535 then @Port else port end, pxe_status = @Pxe where id = @Id;
             update site_system set version = @Version, platform = @Platform, last_seen = now() where id = (select system_id from distribution_point where id = @Id)
             """, new { me.Id, r.FreeBytes, r.TotalBytes, r.Port, Pxe = r.Pxe is null ? null : Inventory.Text(r.Pxe, 500), Version = Inventory.Text(r.Version, 32), Platform = Inventory.Text(r.Platform, 40) });
+        await Upgrades.Report(db, me, "distribution_point", r.UpgradeProblem);
         var items = (r.Items ?? []).Where(i => i is not null && ChunkStore.IsHash(i.Manifest) && i.State is DpStates.Waiting or DpStates.Downloading or DpStates.Validating or DpStates.Complete or DpStates.Failed).DistinctBy(i => i.Package).ToList();
         if (items.Count > 0)
         {
@@ -128,11 +129,11 @@ public static class DpApi
             });
             foreach (var n in news) await Database.Status(db, n.State == "Failed" ? "Error" : n.Message.Length > 0 ? "Warning" : "Information", "Distribution manager", $"{me.Name}: {n.Name} {(n.State == "Failed" ? "could not be copied." : "is complete.")} {n.Message}".Trim());
         }
-        var s = await db.QuerySingleAsync<(int? Limit, int? Start, int? End, int Days)>("select limit_mbps, hours_start, hours_end, validate_days from distribution_point where id = @Id", new { me.Id });
+        var s = await db.QuerySingleAsync<(int? Limit, int? Start, int? End, int Days, bool Upgrade)>("select limit_mbps, hours_start, hours_end, validate_days, auto_upgrade from distribution_point where id = @Id", new { me.Id });
         var assigned = (await db.QueryAsync<(int Package, string Name, string Manifest, long Size, int ValidateNo)>("""
             select p.id, trim(p.name || ' ' || p.version), c.manifest, c.size, coalesce(s.validate_no, 0) from package_target t join package p on p.id = t.package_id join content c on c.id = p.content_id
                 left join dp_content s on s.dp_id = t.dp_id and s.package_id = t.package_id where t.dp_id = @Id order by c.created_at
             """, new { me.Id })).Select(a => new DpItem(a.Package, a.Name, a.Manifest, a.Size, a.ValidateNo)).ToArray();
-        return Results.Ok(Trust.SignDp(new(me.Uid, r.Nonce, assigned, s.Limit, s.Start, s.End, s.Days, await osd.Settings(db, me.Id, listener.Port)), pki.SigningCertificate));
+        return Results.Ok(Trust.SignDp(new(me.Uid, r.Nonce, assigned, s.Limit, s.Start, s.End, s.Days, await osd.Settings(db, me.Id, listener.Port), s.Upgrade ? Upgrades.Offer("dp", r.Version, pki) : null), pki.SigningCertificate));
     }
 }

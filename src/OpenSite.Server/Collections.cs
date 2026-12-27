@@ -46,27 +46,30 @@ public sealed class CollectionEvaluator(Database data, ILogger<CollectionEvaluat
     public static async Task Run(NpgsqlConnection db, NpgsqlTransaction tx)
     {
         var queries = (await db.QueryAsync<(int Collection, string Query)>("select collection_id, query::text from collection_rule where kind = 'query' order by id", transaction: tx)).ToLookup(q => q.Collection, q => q.Query);
+        var people = (await db.QueryAsync<int>("select id from collection where users", transaction: tx)).ToHashSet();
         foreach (var id in Order(await Links(db, tx)))
         {
+            var users = people.Contains(id);
+            var (members, key, everything) = users ? ("collection_user", "user_id", "directory_user") : ("collection_member", "device_id", "device");
             await tx.SaveAsync("one");
             try
             {
                 var p = new DynamicParameters(new { id });
                 var n = 0;
-                var rules = string.Concat(queries[id].Select(q => " union " + DeviceQuery.Parse(q).ToSql(p, $"q{n++}_")));
+                var rules = string.Concat(queries[id].Select(q => " union " + DeviceQuery.Parse(q).ToSql(p, $"q{n++}_", users)));
                 await db.ExecuteAsync($"""
                     with want as materialized (
-                        (select device_id as id from collection_rule where collection_id = @id and kind = 'direct'
-                         union select m.device_id from collection_member m join collection_rule r on r.other_id = m.collection_id where r.collection_id = @id and r.kind = 'include'
-                         union select d.id from device d where (select built_in and not unknown from collection where id = @id)
+                        (select {key} as id from collection_rule where collection_id = @id and kind = 'direct'
+                         union select m.{key} from {members} m join collection_rule r on r.other_id = m.collection_id where r.collection_id = @id and r.kind = 'include'
+                         union select d.id from {everything} d where (select built_in and not unknown from collection where id = @id)
                          {rules})
-                        except select m.device_id from collection_member m join collection_rule r on r.other_id = m.collection_id where r.collection_id = @id and r.kind = 'exclude'
+                        except select m.{key} from {members} m join collection_rule r on r.other_id = m.collection_id where r.collection_id = @id and r.kind = 'exclude'
                     ), allowed as materialized (
-                        select w.id from want w join collection c on c.id = @id where c.limiting_id is null or exists (select 1 from collection_member l where l.collection_id = c.limiting_id and l.device_id = w.id)
+                        select w.id from want w join collection c on c.id = @id where c.limiting_id is null or exists (select 1 from {members} l where l.collection_id = c.limiting_id and l.{key} = w.id)
                     ), gone as (
-                        delete from collection_member m where m.collection_id = @id and not exists (select 1 from allowed a where a.id = m.device_id) returning 1
+                        delete from {members} m where m.collection_id = @id and not exists (select 1 from allowed a where a.id = m.{key}) returning 1
                     ), added as (
-                        insert into collection_member (collection_id, device_id) select @id, a.id from allowed a where not exists (select 1 from collection_member m where m.collection_id = @id and m.device_id = a.id) returning 1
+                        insert into {members} (collection_id, {key}) select @id, a.id from allowed a where not exists (select 1 from {members} m where m.collection_id = @id and m.{key} = a.id) returning 1
                     )
                     update collection set evaluated_at = now(), last_error = '', changed_at = case when exists (select 1 from gone) or exists (select 1 from added) then now() else changed_at end where id = @id
                     """, p, tx);

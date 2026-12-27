@@ -10,9 +10,9 @@ public sealed record DeviceIds(int[]? Ids);
 public sealed record ActionInput(int[]? Ids, string? Type);
 public sealed record BlockInput(int[]? Ids, bool Blocked);
 public sealed record TokenInput(string? Name, int ValidDays, int? MaxUses, bool AllowReplace);
-public sealed record ClientSettingsInput(int CheckInMinutes, int InventoryHours, int? RestartMinutes = null);
-public sealed record RuleInput(string? Kind, string? Name, int? DeviceId, int? OtherId, DeviceQuery? Query);
-public sealed record CollectionInput(string? Name, string? Description, int LimitingId, RuleInput[]? Rules);
+public sealed record ClientSettingsInput(int CheckInMinutes, int InventoryHours, int? RestartMinutes = null, int? UpgradeCollection = null);
+public sealed record RuleInput(string? Kind, string? Name, int? DeviceId, int? OtherId, DeviceQuery? Query, int? UserId = null);
+public sealed record CollectionInput(string? Name, string? Description, int LimitingId, RuleInput[]? Rules, bool Users = false);
 
 public static class DeviceApi
 {
@@ -33,29 +33,30 @@ public static class DeviceApi
 
     static void MapDevices(RouteGroupBuilder api)
     {
-        api.MapGet("/devices", async (Database data) =>
+        api.MapGet("/devices", async (HttpContext c, Database data) =>
         {
             await using var db = await data.Open();
-            return await db.QueryAsync($"select {Columns} from device d order by d.name");
-        }).Needs(Permissions.DeviceRead);
+            return await db.QueryAsync($"select {Columns} from device d where device_in_scope(d.id, @Scope) order by d.name", new { c.User().Scope });
+        }).Needs(Permissions.DeviceRead).Limited(Limit.Self);
 
         api.MapGet("/devices/{id:int}/inventory", async (int id, Database data) =>
         {
             await using var db = await data.Open();
             var rows = (await db.QueryAsync<(string Class, string Data)>("select class, data::text from device_inventory where device_id = @id", new { id })).ToLookup(r => r.Class, r => r.Data);
             return Inventory.Catalog.Where(c => c.Id != "device").Select(c => new { c.Id, c.Label, Fields = c.Fields.Select(Describe), Rows = rows[c.Id].Select(r => JsonDocument.Parse(r).RootElement) });
-        }).Needs(Permissions.DeviceRead);
+        }).Needs(Permissions.DeviceRead).Limited(Limit.Device);
 
-        api.MapGet("/devices/{id:int}/collections", async (int id, Database data) =>
+        api.MapGet("/devices/{id:int}/collections", async (int id, HttpContext c, Database data) =>
         {
             await using var db = await data.Open();
-            return await db.QueryAsync("""select c.id, c.name, m.added_at as "addedAt" from collection_member m join collection c on c.id = m.collection_id where m.device_id = @id order by c.name""", new { id });
-        }).Needs(Permissions.DeviceRead);
+            return await db.QueryAsync("""select c.id, c.name, m.added_at as "addedAt" from collection_member m join collection c on c.id = m.collection_id where m.device_id = @id and collection_in_scope(c.id, @Scope) order by c.name""", new { id, c.User().Scope });
+        }).Needs(Permissions.DeviceRead).Limited(Limit.Device);
 
         api.MapPost("/devices/actions", async (ActionInput r, HttpContext c, Database data, Notifier notifier) =>
         {
             if (r.Ids is not { Length: > 0 and <= 10000 } ids || r.Type is not (ActionTypes.Policy or ActionTypes.Inventory)) return Auth.Problem(400, "Choose a device and an action.");
             await using var db = await data.Open();
+            if (await c.Outside(db, ids) is { } no) return no;
             var sent = (await db.QueryAsync<int>("select id from device where id = any(@ids) and key_hash is not null and not blocked", new { ids })).ToArray();
             if (sent.Length == 0) return Auth.Problem(400, "None of these devices has an active agent.");
             // Asking again while a request is open sends that one again instead of queueing a second
@@ -64,30 +65,32 @@ public static class DeviceApi
             await c.Audit(db, r.Type == ActionTypes.Inventory ? "Request inventory" : "Request policy check", "Device", await Names(db, sent));
             foreach (var id in sent) notifier.Wake(id);
             return Results.Ok(new { sent = sent.Length });
-        }).Needs(Permissions.DeviceManage);
+        }).Needs(Permissions.DeviceManage).Limited(Limit.Self);
 
         api.MapPost("/devices/block", async (BlockInput r, HttpContext c, Database data, Notifier notifier) =>
         {
             await using var db = await data.Open();
             var ids = r.Ids ?? [];
             var names = await Names(db, ids);
+            if (await c.Outside(db, ids) is { } no) return no;
             if (await db.ExecuteAsync("update device set blocked = @Blocked where id = any(@ids) and key_hash is not null", new { r.Blocked, ids }) == 0) return Auth.Problem(400, "Only devices with an agent can be blocked.");
             await c.Audit(db, r.Blocked ? "Block device" : "Unblock device", "Device", names);
             foreach (var id in ids) notifier.Wake(id);
             return Results.NoContent();
-        }).Needs(Permissions.DeviceManage);
+        }).Needs(Permissions.DeviceManage).Limited(Limit.Self);
 
         api.MapPost("/devices/delete", async (DeviceIds r, HttpContext c, Database data, Notifier notifier, CollectionEvaluator collections) =>
         {
             await using var db = await data.Open();
             var ids = r.Ids ?? [];
             var names = await Names(db, ids);
+            if (await c.Outside(db, ids) is { } no) return no;
             if (await db.ExecuteAsync("delete from device where id = any(@ids)", new { ids }) == 0) return Auth.Problem(404, "The device no longer exists.");
             await c.Audit(db, "Delete device", "Device", names);
             foreach (var id in ids) notifier.Wake(id);
             collections.Signal();
             return Results.NoContent();
-        }).Needs(Permissions.DeviceManage);
+        }).Needs(Permissions.DeviceManage).Limited(Limit.Self);
 
         api.MapGet("/users", async (Database data) =>
         {
@@ -98,7 +101,7 @@ public static class DeviceApi
                 """);
         }).Needs(Permissions.DeviceRead);
 
-        api.MapGet("/inventory-classes", () => Inventory.Catalog.Select(c => new { c.Id, c.Label, Fields = c.Fields.Select(Describe) })).Needs(Permissions.DeviceRead);
+        api.MapGet("/inventory-classes", (bool? users) => (users == true ? Inventory.UserCatalog : Inventory.Catalog).Select(c => new { c.Id, c.Label, Fields = c.Fields.Select(Describe) })).Needs(Permissions.DeviceRead).Limited(Limit.Open);
     }
 
     static object Describe(InventoryField f) => new { f.Id, f.Label, Type = f.Type.ToString().ToLowerInvariant() };
@@ -113,8 +116,8 @@ public static class DeviceApi
         api.MapGet("/client-settings", async (Database data) =>
         {
             await using var db = await data.Open();
-            return await db.QueryAsync("""select id, 'Default Client Settings' as name, check_in_minutes as "checkInMinutes", inventory_hours as "inventoryHours", restart_minutes as "restartMinutes" from client_settings""");
-        }).Needs(Permissions.SiteRead);
+            return await db.QueryAsync("""select id, 'Default Client Settings' as name, check_in_minutes as "checkInMinutes", inventory_hours as "inventoryHours", restart_minutes as "restartMinutes", upgrade_collection as "upgradeCollection", (select name from collection where id = upgrade_collection) as "upgradeName" from client_settings""");
+        }).Needs(Permissions.SiteRead).Limited(Limit.Open);
 
         api.MapPut("/client-settings", async (ClientSettingsInput r, HttpContext c, Database data) =>
         {
@@ -122,7 +125,8 @@ public static class DeviceApi
             if (r.InventoryHours is < 1 or > 720) return Auth.Problem(400, "Collect inventory every 1 to 720 hours.");
             if (r.RestartMinutes is < 5 or > 1440) return Auth.Problem(400, "Announce a restart 5 to 1440 minutes ahead.");
             await using var db = await data.Open();
-            await db.ExecuteAsync("update client_settings set check_in_minutes = @CheckInMinutes, inventory_hours = @InventoryHours, restart_minutes = coalesce(@RestartMinutes, restart_minutes)", r);
+            if (r.UpgradeCollection is not null && !await db.ExecuteScalarAsync<bool>("select exists (select 1 from collection where id = @UpgradeCollection and not users and not unknown)", r)) return Auth.Problem(400, "Choose a device collection for agent upgrades.");
+            await db.ExecuteAsync("update client_settings set check_in_minutes = @CheckInMinutes, inventory_hours = @InventoryHours, restart_minutes = coalesce(@RestartMinutes, restart_minutes), upgrade_collection = @UpgradeCollection", r);
             await c.Audit(db, "Change client settings", "Client settings", "Default Client Settings", detail: $"Check-in {r.CheckInMinutes} min, inventory {r.InventoryHours} h");
             return Results.NoContent();
         }).Needs(Permissions.SiteManage);
@@ -162,49 +166,62 @@ public static class DeviceApi
 
     static void MapCollections(RouteGroupBuilder api)
     {
-        api.MapGet("/collections", async (Database data) =>
+        api.MapGet("/collections", async (HttpContext c, Database data) =>
         {
             await using var db = await data.Open();
             return await db.QueryAsync("""
-                select c.id, c.name, c.description, c.limiting_id as "limitingId", l.name as "limitingName", c.built_in as "builtIn", c.unknown, c.protected, c.evaluated_at as "evaluatedAt", c.changed_at as "changedAt", c.last_error as "lastError",
-                    case when c.last_error = '' then 'OK' else 'Error' end as status, (select count(*)::int from collection_member m where m.collection_id = c.id) as members,
-                    (select count(*)::int from collection_rule r where r.collection_id = c.id) as rules from collection c left join collection l on l.id = c.limiting_id order by c.name
-                """);
-        }).Needs(Permissions.DeviceRead);
+                select c.id, c.name, c.description, c.limiting_id as "limitingId", l.name as "limitingName", c.built_in as "builtIn", c.unknown, c.users, c.protected, c.evaluated_at as "evaluatedAt", c.changed_at as "changedAt", c.last_error as "lastError",
+                    case when c.last_error = '' then 'OK' else 'Error' end as status, case when c.users then (select count(*)::int from collection_user m where m.collection_id = c.id) else (select count(*)::int from collection_member m where m.collection_id = c.id) end as members,
+                    (@Scope::int[] is not null and c.id = any(@Scope)) as "isLimit",
+                    (select count(*)::int from collection_rule r where r.collection_id = c.id) as rules from collection c left join collection l on l.id = c.limiting_id where @Scope::int[] is null or c.id in (select scope_collections(@Scope)) order by c.name
+                """, new { c.User().Scope });
+        }).Needs(Permissions.DeviceRead).Limited(Limit.Self);
 
         api.MapGet("/collections/{id:int}/members", async (int id, Database data) =>
         {
             await using var db = await data.Open();
             return await db.QueryAsync($"select {Columns} from device d join collection_member m on m.device_id = d.id where m.collection_id = @id order by d.name", new { id });
+        }).Needs(Permissions.DeviceRead).Limited(Limit.Collection);
+
+        api.MapGet("/collections/{id:int}/users", async (int id, Database data) =>
+        {
+            await using var db = await data.Open();
+            return await db.QueryAsync("""
+                select u.id, d.netbios_name || '\' || u.user_name as "userName", u.display_name as "displayName", case when u.enabled then 'Enabled' else 'Disabled' end as status,
+                    (select string_agg(v.name, ', ' order by v.name) from device v where lower(v.user_name) = lower(d.netbios_name || '\' || u.user_name)) as devices
+                from collection_user m join directory_user u on u.id = m.user_id join directory d on d.id = u.directory_id where m.collection_id = @id order by 2
+                """, new { id });
         }).Needs(Permissions.DeviceRead);
 
         api.MapGet("/collections/{id:int}/rules", async (int id, Database data) =>
         {
             await using var db = await data.Open();
-            return (await db.QueryAsync<(string Kind, string Name, int? DeviceId, int? OtherId, string? Query)>("""
-                select r.kind, coalesce(d.name, c.name, r.name), r.device_id, r.other_id, r.query::text from collection_rule r left join device d on d.id = r.device_id left join collection c on c.id = r.other_id where r.collection_id = @id order by r.id
-                """, new { id })).Select(r => new RuleInput(r.Kind, r.Name, r.DeviceId, r.OtherId, r.Query is null ? null : DeviceQuery.Parse(r.Query)));
-        }).Needs(Permissions.DeviceRead);
+            return (await db.QueryAsync<(string Kind, string Name, int? DeviceId, int? OtherId, string? Query, int? UserId)>("""
+                select r.kind, coalesce(d.name, c.name, u.user_name, r.name), r.device_id, r.other_id, r.query::text, r.user_id from collection_rule r left join device d on d.id = r.device_id left join directory_user u on u.id = r.user_id left join collection c on c.id = r.other_id where r.collection_id = @id order by r.id
+                """, new { id })).Select(r => new RuleInput(r.Kind, r.Name, r.DeviceId, r.OtherId, r.Query is null ? null : DeviceQuery.Parse(r.Query), r.UserId));
+        }).Needs(Permissions.DeviceRead).Limited(Limit.Collection);
 
-        api.MapPost("/collections/test-query", async (DeviceQuery q, Database data) =>
+        api.MapPost("/collections/test-query", async (DeviceQuery q, HttpContext c, Database data, bool? users) =>
         {
             var p = new DynamicParameters();
             string sql;
-            try { sql = q.ToSql(p, "q"); } catch (QueryException e) { return Auth.Problem(400, e.Message); }
+            try { sql = q.ToSql(p, "q", users == true); } catch (QueryException e) { return Auth.Problem(400, e.Message); }
             await using var db = await data.Open();
-            var names = (await db.QueryAsync<string>($"select name from device where id in ({sql}) order by name", p)).ToList();
+            if (users == true && c.User().Scope is not null) return Auth.Problem(403, "Your account is limited to certain device collections.");
+            p.Add("scope", c.User().Scope);
+            var names = (await db.QueryAsync<string>(users == true ? $"select user_name from directory_user where id in ({sql}) order by user_name" : $"select name from device where id in ({sql}) and device_in_scope(id, @scope) order by name", p)).ToList();
             return Results.Ok(new { count = names.Count, names = names.Take(10) });
-        }).Needs(Permissions.DeviceRead);
+        }).Needs(Permissions.DeviceRead).Limited(Limit.Self);
 
-        api.MapPost("/collections", (CollectionInput r, HttpContext c, Database data) => Save(null, r, c, data)).Needs(Permissions.DeviceManage);
-        api.MapPut("/collections/{id:int}", (int id, CollectionInput r, HttpContext c, Database data) => Save(id, r, c, data)).Needs(Permissions.DeviceManage);
+        api.MapPost("/collections", (CollectionInput r, HttpContext c, Database data) => Save(null, r, c, data)).Needs(Permissions.DeviceManage).Limited(Limit.Self);
+        api.MapPut("/collections/{id:int}", (int id, CollectionInput r, HttpContext c, Database data) => Save(id, r, c, data)).Needs(Permissions.DeviceManage).Limited(Limit.Below);
 
         api.MapPost("/collections/update-membership", async (Database data) =>
         {
             await using var db = await data.Open();
             await CollectionEvaluator.Run(db);
             return Results.NoContent();
-        }).Needs(Permissions.DeviceManage);
+        }).Needs(Permissions.DeviceManage).Limited(Limit.Open);
 
         api.MapPost("/collections/{id:int}/devices", async (int id, DeviceIds r, HttpContext c, Database data) =>
         {
@@ -212,14 +229,15 @@ public static class DeviceApi
             await using var db = await data.Open();
             await using var tx = await db.BeginTransactionAsync();
             await CollectionEvaluator.Hold(db, tx);
-            if (await db.ExecuteScalarAsync<string?>("select name from collection where id = @id and not built_in", new { id }, tx) is not { } name) return Auth.Problem(400, "Devices cannot be added to this collection.");
+            if (await db.ExecuteScalarAsync<string?>("select name from collection where id = @id and not built_in and not users", new { id }, tx) is not { } name) return Auth.Problem(400, "Devices cannot be added to this collection.");
+            if (await c.Outside(db, ids, tx: tx) is { } no) return no;
             await db.ExecuteAsync("insert into collection_rule (collection_id, kind, device_id) select @id, 'direct', d.id from device d where d.id = any(@ids) and not exists (select 1 from collection_rule r where r.collection_id = @id and r.device_id = d.id)", new { id, ids }, tx);
             await CollectionEvaluator.Run(db, tx);
             var outside = await db.ExecuteScalarAsync<int>("select count(*)::int from device d where d.id = any(@ids) and not exists (select 1 from collection_member m where m.collection_id = @id and m.device_id = d.id)", new { id, ids }, tx);
             await c.Audit(db, "Add devices to collection", "Collection", name, detail: await Names(db, ids), tx: tx);
             await tx.CommitAsync();
             return Results.Ok(new { outside });
-        }).Needs(Permissions.DeviceManage);
+        }).Needs(Permissions.DeviceManage).Limited(Limit.Below);
 
         api.MapDelete("/collections/{id:int}", async (int id, HttpContext c, Database data) =>
         {
@@ -230,10 +248,12 @@ public static class DeviceApi
             if (users.Count > 0) return Auth.Problem(400, $"Other collections depend on this one: {string.Join(", ", users)}.");
             var deployed = await db.ExecuteScalarAsync<int>("select count(*)::int from deployment where collection_id = @id", new { id });
             if (deployed > 0) return Auth.Problem(409, "Software is deployed to this collection. Delete its deployments first.");
+            var limits = (await db.QueryAsync<string>("select u.user_name from admin_user_scope s join admin_user u on u.id = s.user_id where s.collection_id = @id order by 1", new { id })).ToList();
+            if (limits.Count > 0) return Auth.Problem(409, $"This collection limits what these administrative users can do: {string.Join(", ", limits)}. Change that first.");
             await db.ExecuteAsync("delete from collection where id = @id", new { id });
             await c.Audit(db, "Delete collection", "Collection", old.Name);
             return Results.NoContent();
-        }).Needs(Permissions.DeviceManage);
+        }).Needs(Permissions.DeviceManage).Limited(Limit.Below);
     }
 
     static async Task<IResult> Save(int? id, CollectionInput r, HttpContext c, Database data)
@@ -244,12 +264,17 @@ public static class DeviceApi
         await using var db = await data.Open();
         await using var tx = await db.BeginTransactionAsync();
         await CollectionEvaluator.Hold(db, tx);
+        // A collection keeps its type: the users or the devices in it would otherwise disappear at once
+        var users = id is null ? r.Users : await db.ExecuteScalarAsync<bool>("select users from collection where id = @id", new { id }, tx);
+        var others = rules.Where(x => x.Kind is "include" or "exclude").Select(x => x.OtherId).OfType<int>().Append(r.LimitingId).Distinct().ToArray();
+        if (await db.ExecuteScalarAsync<bool>("select exists (select 1 from collection where id = any(@others) and users <> @users)", new { others, users }, tx)) return Auth.Problem(400, "A collection of users can only use other collections of users, and one of devices only those of devices.");
+        if (await c.Outside(db, rules.Where(x => x.Kind == "direct").Select(x => x.DeviceId).OfType<int>(), others, tx) is { } no) return no;
         try
         {
             foreach (var x in rules)
             {
-                if (x.Kind == "query") (x.Query ?? throw new QueryException("A query rule has no conditions.")).ToSql(new(), "q");
-                else if (!(x.Kind == "direct" && x.DeviceId is not null || x.Kind is "include" or "exclude" && x.OtherId is not null)) throw new QueryException("A rule is not complete.");
+                if (x.Kind == "query") (x.Query ?? throw new QueryException("A query rule has no conditions.")).ToSql(new(), "q", users);
+                else if (!(x.Kind == "direct" && (users ? x.UserId : x.DeviceId) is not null || x.Kind is "include" or "exclude" && x.OtherId is not null)) throw new QueryException("A rule is not complete.");
             }
             if (id is not null)
             {
@@ -260,12 +285,12 @@ public static class DeviceApi
                     new { id, name = r.Name.Trim(), description = r.Description?.Trim() ?? "", r.LimitingId }, tx);
             }
             else
-                id = await db.ExecuteScalarAsync<int>("insert into collection (name, description, limiting_id) values (@name, @description, @LimitingId) returning id",
-                    new { name = r.Name.Trim(), description = r.Description?.Trim() ?? "", r.LimitingId }, tx);
+                id = await db.ExecuteScalarAsync<int>("insert into collection (name, description, limiting_id, users) values (@name, @description, @LimitingId, @users) returning id",
+                    new { users, name = r.Name.Trim(), description = r.Description?.Trim() ?? "", r.LimitingId }, tx);
             foreach (var x in rules)
-                await db.ExecuteAsync("insert into collection_rule (collection_id, kind, name, device_id, other_id, query) values (@id, @Kind, @name, @device, @other, @query::jsonb)", new
+                await db.ExecuteAsync("insert into collection_rule (collection_id, kind, name, device_id, user_id, other_id, query) values (@id, @Kind, @name, @device, @user, @other, @query::jsonb)", new
                 {
-                    id, x.Kind, name = Inventory.Text(x.Name, 200), device = x.Kind == "direct" ? x.DeviceId : null, other = x.Kind is "include" or "exclude" ? x.OtherId : null,
+                    id, x.Kind, name = Inventory.Text(x.Name, 200), device = x.Kind == "direct" && !users ? x.DeviceId : null, user = x.Kind == "direct" && users ? x.UserId : null, other = x.Kind is "include" or "exclude" ? x.OtherId : null,
                     query = x.Kind == "query" ? JsonSerializer.Serialize(x.Query, JsonSerializerOptions.Web) : null
                 }, tx);
             await CollectionEvaluator.Run(db, tx); // also refuses circles

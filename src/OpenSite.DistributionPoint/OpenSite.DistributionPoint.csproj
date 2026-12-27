@@ -10,6 +10,9 @@
     <Description>OpenSite Distribution Point</Description>
     <Product>OpenSite</Product>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="OpenSite.Server.Tests" />
+  </ItemGroup>
   <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>

@@ -3,7 +3,7 @@ using Npgsql;
 
 namespace OpenSite.Server.Api;
 
-public sealed record UserInput(string? UserName, string? DisplayName, bool Enabled, int[]? RoleIds, string? Password, int? DirectoryUserId = null);
+public sealed record UserInput(string? UserName, string? DisplayName, bool Enabled, int[]? RoleIds, string? Password, int? DirectoryUserId = null, int[]? CollectionIds = null);
 public sealed record ResetInput(string? Password);
 public sealed record RoleInput(string? Name, string? Description, string[]? Permissions);
 public sealed record SiteInput(string? Name);
@@ -34,7 +34,7 @@ public static class AdminApi
                 CertificateExpires = pki.ServerCertificate.NotAfter.ToUniversalTime(),
                 CertificateFingerprint = pki.ServerCertificate.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256)
             };
-        }).Needs(Permissions.SiteRead);
+        }).Needs(Permissions.SiteRead).Limited(Limit.Open);
 
         api.MapPut("/site", async (SiteInput r, HttpContext c, Database data) =>
         {
@@ -53,7 +53,7 @@ public static class AdminApi
                     case when s.last_seen > now() - interval '3 minutes' then 'OK' else 'Not reporting' end as status,
                     array(select role from site_system_role r where r.system_id = s.id order by role) as roles from site_system s order by host_name
                 """);
-        }).Needs(Permissions.SiteRead);
+        }).Needs(Permissions.SiteRead).Limited(Limit.Open);
 
         api.MapGet("/status-messages", async (Database data, long? before) =>
         {
@@ -145,7 +145,8 @@ public static class AdminApi
                 select u.id, u.user_name as "userName", u.display_name as "displayName", u.enabled, u.created_at as "createdAt", u.last_login as "lastLogin", case when u.directory_id is null then 'Local' else 'Active Directory' end as source, u.must_change_password as "mustChangePassword",
                     case when not u.enabled then 'Disabled' when u.locked_until > now() then 'Locked' else 'Enabled' end as status,
                     array(select r.name from security_role r join admin_user_role ur on ur.role_id = r.id where ur.user_id = u.id order by r.name) as roles,
-                    array(select ur.role_id from admin_user_role ur where ur.user_id = u.id) as "roleIds" from admin_user u order by u.user_name
+                    array(select ur.role_id from admin_user_role ur where ur.user_id = u.id) as "roleIds",
+                    array(select s.collection_id from admin_user_scope s where s.user_id = u.id) as "collectionIds", array(select k.name from admin_user_scope s join collection k on k.id = s.collection_id where s.user_id = u.id order by k.name) as limits from admin_user u order by u.user_name
                 """);
         }).Needs(Permissions.SecurityRead);
 
@@ -163,6 +164,7 @@ public static class AdminApi
                 var id = await db.ExecuteScalarAsync<int>("insert into admin_user (user_name, display_name, password_hash, enabled, must_change_password) values (@name, @display, @hash, @Enabled, true) returning id",
                     new { name, display = r.DisplayName?.Trim() is { Length: > 0 } d ? d : name, hash = Passwords.Hash(r.Password!), r.Enabled }, tx);
                 await SetRoles(db, tx, id, r.RoleIds!);
+                if (await SetLimits(db, tx, id, r.CollectionIds) is { } no) return Auth.Problem(400, no);
                 await c.Audit(db, "Create user", "User", name, tx: tx);
                 await tx.CommitAsync();
                 return Results.Ok(new { id });
@@ -176,6 +178,7 @@ public static class AdminApi
             await db.ExecuteAsync("update admin_user set display_name = @display, enabled = @Enabled, locked_until = null, failed_count = 0 where id = @id",
                 new { id, display = r.DisplayName?.Trim() is { Length: > 0 } d ? d : name, r.Enabled }, tx);
             await SetRoles(db, tx, id, r.RoleIds!);
+            if (await SetLimits(db, tx, id, r.CollectionIds) is { } no) return no;
             if (!r.Enabled) await db.ExecuteAsync("delete from session where user_id = @id", new { id }, tx);
             return null;
         })).Needs(Permissions.SecurityManage);
@@ -213,6 +216,7 @@ public static class AdminApi
             var id = await db.ExecuteScalarAsync<int>("insert into admin_user (user_name, display_name, enabled, directory_id, ad_guid) values (@Name, @display, true, @Directory, @Guid) returning id",
                 new { x.Name, display = x.Display.Length > 0 ? x.Display : x.Name, x.Directory, x.Guid }, tx);
             await SetRoles(db, tx, id, r.RoleIds!);
+            if (await SetLimits(db, tx, id, r.CollectionIds) is { } no) return Auth.Problem(400, no);
             await c.Audit(db, "Create user", "User", x.Name, detail: "Active Directory", tx: tx);
             await tx.CommitAsync();
             return Results.Ok(new { id });
@@ -231,8 +235,8 @@ public static class AdminApi
         var held = (await db.QueryAsync<string>("select distinct unnest(r.permissions) from security_role r join admin_user_role ur on ur.role_id = r.id where ur.user_id = @id", new { id }, tx)).ToList();
         if (!Permissions.Covers(c.User().Permissions, held)) return Auth.Problem(403, "This user has permissions that you do not have.");
         if (await change(db, tx, name) is { } bad) return Auth.Problem(400, bad);
-        if (!await db.ExecuteScalarAsync<bool>("select exists (select 1 from admin_user u join admin_user_role ur on ur.user_id = u.id join security_role r on r.id = ur.role_id where u.enabled and u.directory_id is null and '*' = any(r.permissions))", transaction: tx))
-            return Auth.Problem(400, "At least one enabled Full Administrator with a local account must remain.");
+        if (!await db.ExecuteScalarAsync<bool>("select exists (select 1 from admin_user u join admin_user_role ur on ur.user_id = u.id join security_role r on r.id = ur.role_id where u.enabled and u.directory_id is null and '*' = any(r.permissions) and not exists (select 1 from admin_user_scope s where s.user_id = u.id))", transaction: tx))
+            return Auth.Problem(400, "At least one enabled Full Administrator with a local account and without a limit must remain.");
         await c.Audit(db, action, "User", name, tx: tx);
         await tx.CommitAsync();
         return Results.NoContent();
@@ -250,6 +254,16 @@ public static class AdminApi
     {
         await db.ExecuteAsync("delete from admin_user_role where user_id = @id", new { id }, tx);
         await db.ExecuteAsync("insert into admin_user_role select @id, unnest(@roles)", new { id, roles = roles.Distinct().ToArray() }, tx);
+    }
+
+    /// <summary>Null leaves the limits as they are. An empty list means no limit.</summary>
+    static async Task<string?> SetLimits(NpgsqlConnection db, NpgsqlTransaction tx, int id, int[]? collections)
+    {
+        if (collections is null) return null;
+        var ids = collections.Distinct().ToArray();
+        if (await db.ExecuteScalarAsync<int>("select count(*)::int from collection where id = any(@ids) and not users and not unknown", new { ids }, tx) != ids.Length) return "Choose device collections for the limit.";
+        await db.ExecuteAsync("delete from admin_user_scope where user_id = @id; insert into admin_user_scope select @id, unnest(@ids)", new { id, ids }, tx);
+        return null;
     }
 
     static async Task<IResult> Unique(string message, Func<Task<IResult>> work)
