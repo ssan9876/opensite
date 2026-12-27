@@ -266,6 +266,7 @@ Tested:
 - 118 unit and integration tests, and the browser test with real Linux and Windows distribution points.
 - On Ubuntu with the .deb: upgrade from 0.6 with a distribution point; backup, removal of everything, restore on a clean installation, after which the distribution point went on working;
   a distribution point upgrading itself, and going back from a version made to fail.
+- The emulated lab again, Secure Boot on: network installation through a distribution point, then a reinstallation started from the running stand-in system.
 - 1,000 simulated agents (figures in the guide). This found a fault, now fixed: the site used up all connections of PostgreSQL and refused requests.
 - A security review of the server, distribution point and agent by a separate AI reviewer that read the code. It found eight problems. Seven are fixed; the eighth, that a site must believe the user name a computer reports, is explained in `docs/SOFTWARE.md`. The two serious ones: an ordinary user of a managed PC could
   plant a task sequence that the agent then ran as SYSTEM, and a taken-over distribution point service could get more rights at the next installation. It is not a professional audit.
