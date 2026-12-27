@@ -3,14 +3,16 @@
 SCCM-style management for Windows PCs: site server on Windows or Linux, a familiar console, distribution points,
 imaging and task sequences. Early development; see [PLAN.md](PLAN.md). Not affiliated with Microsoft.
 
-**Working now (Phases 1 to 6):** installers, setup wizard, web and Windows desktop console, security roles, audit log;
+**Working now (Phases 1 to 7):** installers, setup wizard, web and Windows desktop console, security roles, audit log;
 Windows agent (x64 and Arm64), hardware and software inventory, device collections, Active Directory discovery and sign-in;
 content library, Windows and Linux distribution points, boundary groups; applications, packages, deployments,
 maintenance windows and Software Center; network boot (PXE), boot and operating system images,
-task sequence editor, drivers, boot media and image capture.
+task sequence editor, drivers, boot media and image capture; backup and restore, agents and distribution points that upgrade themselves,
+administrators limited to certain collections, user collections, repeating deployments.
 **Not yet proven:** installing or capturing a real Windows. So far task sequences ran only in an emulated lab with a small stand-in system. Do not use them on computers you need.
 
 - [Install guide](docs/INSTALL.md)
+- [Running a site: backup, upgrade, permissions, size](docs/ADMIN.md)
 - [Agents, collections and Active Directory](docs/DEVICES.md)
 - [Content and distribution points](docs/CONTENT.md)
 - [Applications and deployments](docs/SOFTWARE.md)

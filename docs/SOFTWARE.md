@@ -30,9 +30,15 @@ Select an application, or a package that has programs, and choose **Deploy**.
 
 - Connected agents get a new deployment within seconds, others at their next check-in. The agent remembers its deployments, but it needs the site server
   to download files. While the server is away, only software without files, or already downloaded, is installed.
+- **Repeat** runs a required deployment again every so many days, weeks or months, counted from the deadline on each computer's own clock. A computer that was off runs it once when it is back.
+- **Download the files before the deadline** fetches content at a random moment after the deployment becomes available, so that not all computers download at once.
 - A failed installation is tried again after 1, 4 and 16 hours, then daily. **Run Again** tries at once and also repeats programs that succeeded.
 - The computer restarts only if the deployment allows it, after a countdown set in **Client Settings** (60 minutes by default).
 - If install and uninstall of the same application are both required, install wins.
+
+**To people instead of computers:** deploy to a user collection (**Assets and Compliance > User Collections**, filled from Active Directory). The software goes to the computer where such a
+person is signed in, and still runs as SYSTEM. This decides who is offered something; it is not a secret. The site believes the user name that a computer reports, so somebody who controls a
+managed computer can see what is deployed to any user. Do not put licence keys or passwords in commands or content.
 
 **Maintenance windows** belong to device collections. A computer with at least one window runs required software, and restarts, only inside a window
 that is as long as the longest run time (60 minutes unless you change it). A deployment can ignore windows. Software Center can always be used.
@@ -45,9 +51,9 @@ On the computer, see `C:\Program Files\OpenSite Agent\agent.log`.
 ## Permissions
 
 Creating applications and deploying them are separate permissions. Changing the content or commands of something already deployed needs the deploy permission too,
-because it runs on computers.
+because it runs on computers. If a deployed task sequence uses it, that is the permission to deploy operating systems.
 
 ## Not possible yet
 
-Running as the signed-in user, repeating schedules, downloading before the deadline, deadlines in each computer's own time zone, deployments to users.
+Running as the signed-in user, deadlines in each computer's own time zone.
 Upgrading an agent adds Software Center; its notification icon appears after the next sign-in.

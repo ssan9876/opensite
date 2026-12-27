@@ -1,7 +1,7 @@
 # SCCM-style endpoint management platform: build plan
 
 Working name: **OpenSite** (placeholder; rename any time before Phase 1).
-Status, 2026-12-26: Phases 1 to 6 built; see the status sections below. **Installing a real Windows image is still to be tested**, which also leaves Phases 0, 5 and 6 not fully proven.
+Status, 2026-12-26: Phases 1 to 7 built; see the status sections below. **Installing a real Windows image is still to be tested**, which also leaves Phases 0, 5, 6 and 7 not fully proven.
 
 ## 1. What we are building
 
@@ -256,6 +256,27 @@ The "done when" is met only with the stand-in, **not with a real Windows**. Stil
 - Needs the Windows ISO and the x64 PC: Sysprep, capturing and starting a real Windows, BitLocker, drivers of a real computer, and a real USB stick.
 - Moved to Phase 7: a progress window in the installed Windows, which can only be tested there.
 - Not built: steps for BitLocker and network settings, WMI conditions, older versions of images, building images on a Windows server.
+
+### Phase 7 status (2026-12-27)
+
+Built: encrypted site backup and restore; agents and distribution points that upgrade themselves and go back if the new version does not run; a Windows distribution point
+service with few rights; administrators limited to collections; user collections; repeating deployments; downloading before the deadline; a load test tool; the guide `docs/ADMIN.md`.
+
+Tested:
+- 118 unit and integration tests, and the browser test with real Linux and Windows distribution points.
+- On Ubuntu with the .deb: upgrade from 0.6 with a distribution point; backup, removal of everything, restore on a clean installation, after which the distribution point went on working;
+  a distribution point upgrading itself, and going back from a version made to fail.
+- 1,000 simulated agents (figures in the guide). This found a fault, now fixed: the site used up all connections of PostgreSQL and refused requests.
+- A security review of the server, distribution point and agent by a separate AI reviewer that read the code. It found eight problems. Seven are fixed; the eighth, that a site must believe the user name a computer reports, is explained in `docs/SOFTWARE.md`. The two serious ones: an ordinary user of a managed PC could
+  plant a task sequence that the agent then ran as SYSTEM, and a taken-over distribution point service could get more rights at the next installation. It is not a professional audit.
+
+Not tested, because it needs administrator rights on an installed Windows: the agent and the Windows distribution point upgrading themselves as services, and the new account of the Windows
+distribution point service. The review did not cover the desktop app, the parsers for WIM, MSI, driver and network boot data, or attacks that only overload the server.
+
+Still open:
+- The progress window in the installed Windows, and everything that needs a real Windows image.
+- Running software as the signed-in user; sign-in through OIDC; security roles for AD groups.
+- Before publishing: a name, a licence, and the points under "What publishing publicly adds".
 
 ### Software updates later
 WSUS only runs on Windows. The likely design is agents scanning with the Windows Update

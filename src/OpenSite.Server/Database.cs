@@ -28,7 +28,8 @@ public sealed class Database(DataDirectory data) : IAsyncDisposable
                 if (_source is not null) return true;
                 if (data.LoadConfig() is not { } c) return false;
                 Config = c;
-                _source = NpgsqlDataSource.Create(c.Database.ConnectionString());
+                // PostgreSQL allows 100 connections by default, for everybody. When a thousand agents call at once, they wait for each other instead of failing.
+                _source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(c.Database.ConnectionString()) { MaxPoolSize = 40, Timeout = 60 });
                 return true;
             }
         }

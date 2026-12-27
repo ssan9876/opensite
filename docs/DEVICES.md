@@ -7,7 +7,7 @@ on Windows 10, 11 or Server. For many computers, put it in a Group Policy startu
 or use **Install Remotely** (see [Content and distribution points](CONTENT.md#install-agents-remotely)). The computer must reach the site server on TCP 8643.
 
 - The command holds a secret and is shown once. Keep it private; delete it under **Agent Install Commands** when you are done.
-- Running it again upgrades the agent and keeps the device.
+- Running it again upgrades the agent and keeps the device. Agents can also upgrade themselves, see [Running a site](ADMIN.md#upgrade).
 - A reinstalled computer is refused while its old device exists. Delete the device, or create a command that allows replacing devices.
 - Remove an agent with `& "C:\Program Files\OpenSite Agent\opensite-agent.exe" uninstall`. The log is `agent.log` in the same folder.
 
@@ -20,6 +20,11 @@ A collection has rules: **Direct** (one device), **Query** (inventory conditions
 Members must also be in the limiting collection. Exclude always wins.
 
 Tests joined with "And, on the same item" must be true for one item, for example one program with a certain name *and* version.
+User collections work the same way with Active Directory users and their groups. Software can be deployed to them.
+
+If a required task sequence that erases computers is deployed to a collection, adding computers to it needs the permission to deploy operating systems,
+and so does taking computers out of a protected collection. Computers can still enter by themselves through a query, so prefer direct rules for such collections.
+
 "Does not have" skips devices that have not sent inventory yet. If a rule fails, the collection keeps its members and shows an error.
 
 ## Active Directory

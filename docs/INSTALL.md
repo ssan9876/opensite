@@ -31,7 +31,8 @@ On Windows the program is `C:\Program Files\OpenSite\opensite-server.exe`, run f
 |---|---|
 | `opensite-server fingerprint` | Certificate fingerprint, to compare when the desktop console first connects |
 | `opensite-server reset-password <user>` | Gives a locked-out administrator a temporary password |
+| `opensite-server backup <file>`, `check-backup <file>`, `restore <file>` | See [Running a site](ADMIN.md) |
 | `opensite-server uninstall` | Windows only. Settings and database are kept |
 
 To use your own certificate, put it in the data folder as `pki/custom.pfx` with no password and restart the service.
-Back up the data folder and the database together. The data folder holds the site's certificate authority.
+Next: set up the daily backup, see [Running a site](ADMIN.md).

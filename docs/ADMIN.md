@@ -49,7 +49,11 @@ nor the collection that is the limit. At least one Full Administrator must stay 
 
 ## Size
 
-A test site was measured with simulated agents; see [LOADTEST](#load-test). 
+Measured with 1,000 simulated agents on one machine with 12 processor cores that also ran PostgreSQL and the agents: all enrolled in 9 seconds and sent their inventory in 5.
+With all of them connected, **Check Policy** reached every one and was answered within 4 seconds. The server used about 500 MB of memory. Downloads were not part of this test.
+
+The site uses up to 40 database connections. PostgreSQL allows 100 by default, which is enough unless other programs share it.
+To repeat the test on a **test site**: `dotnet run --project tests/load -c Release -- <host> 8643 <admin> <password> 1000`. It creates devices named LOAD-00001 and so on, and deletes them again.
 
 ## When something is wrong
 

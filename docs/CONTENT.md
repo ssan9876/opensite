@@ -37,7 +37,8 @@ An interrupted transfer continues where it stopped. You can limit the speed and 
 A local account other than the built-in Administrator is limited by Windows when signing in remotely, so prefer a domain account.
 
 To remove a server, delete it in the console and run `opensite-dp uninstall` there, with `--delete-content` to delete its files too.
-On Windows the program is `C:\Program Files\OpenSite Distribution Point\opensite-dp.exe`. **Install Again** upgrades a server and keeps its content.
+On Windows the program is `C:\Program Files\OpenSite Distribution Point\opensite-dp.exe`. Distribution points upgrade themselves after the site server was upgraded, unless you turn that off in their properties (see [Running a site](ADMIN.md#upgrade)).
+**Install Again** does the same at once and keeps the content.
 
 ## Boundary groups
 
@@ -45,6 +46,8 @@ Boundary groups decide which distribution points a computer uses, by subnet, add
 **Default Boundary Group**. **Find for Computer** shows the answer for an address and a package.
 
 ## Security
+
+The service runs with few rights: as `opensite-dp` on Linux, and as `NT SERVICE\OpenSiteDP` on Windows. A separate helper with more rights installs new versions, and only those that the site signed.
 
 Each distribution point has its own certificate that cannot be used to act as the site server. Everything it downloads is checked against a SHA-256 hash.
 A computer can only download with a short-lived ticket, signed by the site for that computer and that content.
