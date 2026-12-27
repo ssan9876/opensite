@@ -99,7 +99,7 @@ const local = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000)
 
 /** The last stop before computers are erased, so a required deployment has to be confirmed with the number of computers. */
 export function DeploySequence({ sequence, deployment: d, onClose, onDone }: { sequence?: any; deployment?: any } & Done) {
-  const [collections] = useList('/collections'), [collection, setCollection] = useState(d ? String(d.collectionId) : ''), [required, setRequired] = useState<boolean>(d?.required ?? false), [available, setAvailable] = useState(local(d ? new Date(d.availableAt) : new Date())), [enabled, setEnabled] = useState<boolean>(d?.enabled ?? true), [start, setStart] = useState<string>(d?.start ?? (sequence?.inWindows ? 'windows' : 'network')), [anyTime, setAnyTime] = useState<boolean>(d?.anyTime ?? false)
+  const [every] = useList('/collections'), collections = every.filter(c => !c.users), [collection, setCollection] = useState(d ? String(d.collectionId) : ''), [required, setRequired] = useState<boolean>(d?.required ?? false), [available, setAvailable] = useState(local(d ? new Date(d.availableAt) : new Date())), [enabled, setEnabled] = useState<boolean>(d?.enabled ?? true), [start, setStart] = useState<string>(d?.start ?? (sequence?.inWindows ? 'windows' : 'network')), [anyTime, setAnyTime] = useState<boolean>(d?.anyTime ?? false)
   const [impact, setImpact] = useState<any>(null), [typed, setTyped] = useState(''), [error, setError] = useState('')
   const load = async () => { try { setImpact(await api('GET', `/osd-impact/${collection}`)); setTyped(''); setError(''); return true } catch (e: any) { setError(e.message); return false } }
   const name = d?.name ?? sequence.name, target = collections.find(c => String(c.id) === collection), { erases, inWindows, captures } = d ?? sequence, risky = required && enabled && (erases || captures), fromWindows = start !== 'network' && !impact?.unknown
@@ -146,7 +146,7 @@ export function CreateMedia({ image, onClose }: { image: any; onClose: () => voi
 }
 
 export function ImportComputer({ onClose, onDone }: Done) {
-  const [f, setF] = useState({ name: '', mac: '', hardwareId: '', collectionId: '' }), set = (k: keyof typeof f) => (v: string) => setF({ ...f, [k]: v }), [collections] = useList('/collections')
+  const [f, setF] = useState({ name: '', mac: '', hardwareId: '', collectionId: '' }), set = (k: keyof typeof f) => (v: string) => setF({ ...f, [k]: v }), [every] = useList('/collections'), collections = every.filter(c => !c.users)
   return <FormDialog title="Import Computer" submit="Import" onClose={onClose} onSubmit={async () => { await api('POST', '/devices/import', { ...f, collectionId: f.collectionId ? Number(f.collectionId) : null }); onDone() }}><p>Makes a new or blank computer known to the site, so that you can deploy an operating system to it. Enter at least one of the two IDs.</p>
     <Text label="Computer name" value={f.name} onChange={set('name')} autoFocus maxLength={15} /><Text label="Network address (MAC)" value={f.mac} onChange={set('mac')} hint="Of the network port that it starts from. Do not use the address of a dock or adapter that is shared." /><Text label="Hardware ID" value={f.hardwareId} onChange={set('hardwareId')} hint="The SMBIOS UUID, shown in the firmware or on the network boot screen." />
     <Select label="Add to collection" value={f.collectionId} onChange={set('collectionId')} options={[['', 'None'], ...collections.filter(c => !c.builtIn).map(c => [String(c.id), c.name] as [string, string])]} /></FormDialog>

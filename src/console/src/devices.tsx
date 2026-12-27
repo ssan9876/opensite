@@ -13,6 +13,7 @@ export function Loaded<T>({ path, poll, children }: { path: string; poll?: numbe
 }
 
 export const Members = ({ id }: { id: number }) => <Loaded<any[]> path={`/collections/${id}/members`}>{rows => rows.length ? <table className="plain" aria-label="Members"><thead><tr><th>Name</th><th>Status</th><th>Operating system</th><th>Model</th></tr></thead><tbody>{rows.map(r => <tr key={r.id}><td>{r.name}</td><td>{r.status}</td><td>{r.osName}</td><td>{r.model}</td></tr>)}</tbody></table> : <p className="empty">This collection has no members.</p>}</Loaded>
+export const UserMembers = ({ id }: { id: number }) => <Loaded<any[]> path={`/collections/${id}/users`}>{rows => rows.length ? <table className="plain" aria-label="Members"><thead><tr><th>Name</th><th>Display name</th><th>Status</th><th>Signed in on</th></tr></thead><tbody>{rows.map(r => <tr key={r.id}><td>{r.userName}</td><td>{r.displayName}</td><td>{r.status}</td><td>{r.devices ?? 'No known computer'}</td></tr>)}</tbody></table> : <p className="empty">This collection has no members.</p>}</Loaded>
 export const DeviceCollections = ({ id }: { id: number }) => <Loaded<any[]> path={`/devices/${id}/collections`}>{rows => <dl className="props">{rows.map(r => <div key={r.id}><dt>{r.name}</dt><dd>Since {when(r.addedAt)}</dd></div>)}</dl>}</Loaded>
 
 const show = (type: string, v: any) => v === undefined || v === null ? '' : type === 'date' ? when(v) : type === 'bool' ? (v ? 'Yes' : 'No') : String(v)
@@ -36,7 +37,7 @@ export function ResourceExplorer({ device, onClose }: { device: any; onClose: ()
 
 export function AddToCollection({ device, onClose, onDone }: { device: any } & Done) {
   const [all, setAll] = useState<any[]>([]), [id, setId] = useState('')
-  useEffect(() => { api('GET', '/collections').then((c: any[]) => { const own = c.filter(x => !x.builtIn); setAll(own); setId(String(own[0]?.id ?? '')) }).catch(() => {}) }, [])
+  useEffect(() => { api('GET', '/collections').then((c: any[]) => { const own = c.filter(x => !x.builtIn && !x.users && !x.isLimit); setAll(own); setId(String(own[0]?.id ?? '')) }).catch(() => {}) }, [])
   return <FormDialog title={`Add ${device.name} to a collection`} submit="Add" onClose={onClose} onSubmit={async () => {
     if (!id) throw new Error('Create a device collection first.')
     const r = await api('POST', `/collections/${id}/devices`, { ids: [device.id] }); onDone()
@@ -58,13 +59,14 @@ export function InstallCommand({ onClose, onDone }: Done) {
 }
 
 export function ClientSettings({ settings, onClose, onDone }: { settings: any } & Done) {
-  const [m, setM] = useState(String(settings.checkInMinutes)), [h, setH] = useState(String(settings.inventoryHours)), [r, setR] = useState(String(settings.restartMinutes))
-  return <FormDialog title="Default Client Settings" onClose={onClose} onSubmit={async () => { await api('PUT', '/client-settings', { checkInMinutes: Number(m), inventoryHours: Number(h), restartMinutes: Number(r) }); onDone() }}><Text label="Check in every (minutes)" type="number" value={m} onChange={setM} hint="Run-now requests reach connected devices straight away, whatever you choose here." /><Text label="Inventory every (hours)" type="number" value={h} onChange={setH} /><Text label="Announce restarts (minutes)" type="number" value={r} onChange={setR} hint="How long people have to save their work before software restarts the computer." /></FormDialog>
+  const [m, setM] = useState(String(settings.checkInMinutes)), [h, setH] = useState(String(settings.inventoryHours)), [r, setR] = useState(String(settings.restartMinutes)), [up, setUp] = useState(String(settings.upgradeCollection ?? '')), [all, setAll] = useState<any[]>([])
+  useEffect(() => { api('GET', '/collections').then((c: any[]) => setAll(c.filter(x => !x.users && !x.unknown))).catch(() => {}) }, [])
+  return <FormDialog title="Default Client Settings" onClose={onClose} onSubmit={async () => { await api('PUT', '/client-settings', { checkInMinutes: Number(m), inventoryHours: Number(h), restartMinutes: Number(r), upgradeCollection: up ? Number(up) : null }); onDone() }}><Text label="Check in every (minutes)" type="number" value={m} onChange={setM} hint="Run-now requests reach connected devices straight away, whatever you choose here." /><Text label="Inventory every (hours)" type="number" value={h} onChange={setH} /><Text label="Announce restarts (minutes)" type="number" value={r} onChange={setR} hint="How long people have to save their work before software restarts the computer." /><Select label="Upgrade agents in" value={up} onChange={setUp} options={[['', 'No collection (off)'], ...(up && !all.some(c => String(c.id) === up) ? [[up, settings.upgradeName] as [string, string]] : []), ...all.map(c => [String(c.id), `${c.name} (${c.members})`] as [string, string])]} hint="After the site server is upgraded, agents there replace themselves with its version. Try a small collection first; choose All Systems for every computer." /></FormDialog>
 }
 
 interface Test { field: string; op: string; value: string }
 interface Criterion { class: string; not: boolean; tests: Test[] }
-interface Rule { kind: 'direct' | 'query' | 'include' | 'exclude'; name: string; deviceId?: number; otherId?: number; query?: { match: string; criteria: Criterion[] } }
+interface Rule { kind: 'direct' | 'query' | 'include' | 'exclude'; name: string; deviceId?: number; userId?: number; otherId?: number; query?: { match: string; criteria: Criterion[] } }
 const compare: [string, string][] = [['equals', 'is'], ['notEquals', 'is not'], ['less', 'is less than'], ['atMost', 'is at most'], ['greater', 'is greater than'], ['atLeast', 'is at least']]
 const ops: Record<string, [string, string][]> = {
   text: [['equals', 'is'], ['notEquals', 'is not'], ['contains', 'contains'], ['notContains', 'does not contain'], ['startsWith', 'starts with'], ['endsWith', 'ends with']],
@@ -72,17 +74,17 @@ const ops: Record<string, [string, string][]> = {
   date: [['withinDays', 'in the last (days)'], ['olderThanDays', 'more than (days) ago'], ['before', 'is before'], ['after', 'is after']],
 }
 
-function QueryEditor({ initial, onSave, onCancel }: { initial: Rule; onSave: (r: Rule) => void; onCancel: () => void }) {
+function QueryEditor({ initial, users, onSave, onCancel }: { initial: Rule; users: boolean; onSave: (r: Rule) => void; onCancel: () => void }) {
   const [classes, setClasses] = useState<any[]>([]), [name, setName] = useState(initial.name), [match, setMatch] = useState(initial.query!.match), [list, setList] = useState(initial.query!.criteria)
   const [result, setResult] = useState(''), [error, setError] = useState('')
-  useEffect(() => { api('GET', '/inventory-classes').then(setClasses, e => setError(e.message)) }, [])
+  useEffect(() => { api('GET', `/inventory-classes?users=${users}`).then(setClasses, e => setError(e.message)) }, [])
   if (!classes.length) return error ? problem(error) : <p className="empty" role="status">Loading…</p>
   const fresh = (cls: string): Test => { const f = classes.find(c => c.id === cls).fields[0]; return { field: f.id, op: ops[f.type][0][0], value: '' } }
   const change = (i: number, c: Partial<Criterion>) => { setList(list.map((x, n) => n === i ? { ...x, ...c } : x)); setResult('') }
-  const run = async (then: (r: any) => void) => { setError(''); try { then(await api('POST', '/collections/test-query', { match, criteria: list })) } catch (e: any) { setError(e.message) } }
+  const run = async (then: (r: any) => void) => { setError(''); try { then(await api('POST', `/collections/test-query?users=${users}`, { match, criteria: list })) } catch (e: any) { setError(e.message) } }
   return <div className="query">
     <Text label="Rule name" value={name} onChange={setName} autoFocus />
-    <Select label="Devices must match" value={match} onChange={v => { setMatch(v); setResult('') }} options={[['all', 'All of these conditions'], ['any', 'Any of these conditions']]} />
+    <Select label={users ? 'Users must match' : 'Devices must match'} value={match} onChange={v => { setMatch(v); setResult('') }} options={[['all', 'All of these conditions'], ['any', 'Any of these conditions']]} />
     {list.map((c, i) => {
       const cls = classes.find(x => x.id === c.class), setTest = (n: number, t: Partial<Test>) => change(i, { tests: c.tests.map((x, k) => k === n ? { ...x, ...t } : x) })
       return <fieldset key={i} className="pick"><legend>Condition {i + 1}</legend>
@@ -97,27 +99,28 @@ function QueryEditor({ initial, onSave, onCancel }: { initial: Rule; onSave: (r:
         <button type="button" className="small" onClick={() => change(i, { tests: [...c.tests, fresh(c.class)] })}>And, on the same item…</button>
       </fieldset>
     })}
-    <p className="line"><button type="button" onClick={() => { setList([...list, { class: 'os', not: false, tests: [fresh('os')] }]); setResult('') }}>Add condition</button><button type="button" onClick={() => run(r => setResult(`${r.count} ${r.count === 1 ? 'device matches' : 'devices match'}${r.count ? ': ' + r.names.join(', ') + (r.count > r.names.length ? '…' : '') : ''}`))}>Test query</button><span role="status">{result}</span></p>
+    <p className="line"><button type="button" onClick={() => { setList([...list, { class: users ? 'user' : 'os', not: false, tests: [fresh(users ? 'user' : 'os')] }]); setResult('') }}>Add condition</button><button type="button" onClick={() => run(r => setResult(`${r.count} ${r.count === 1 ? `${users ? 'user' : 'device'} matches` : `${users ? 'users' : 'devices'} match`}${r.count ? ': ' + r.names.join(', ') + (r.count > r.names.length ? '…' : '') : ''}`))}>Test query</button><span role="status">{result}</span></p>
     {problem(error)}
     <p className="line end"><button type="button" className="primary" onClick={() => run(() => onSave({ kind: 'query', name: name.trim() || 'Query', query: { match, criteria: list } }))}>Save rule</button><button type="button" onClick={onCancel}>Discard</button></p>
   </div>
 }
 
 const kinds = { direct: 'Direct', query: 'Query', include: 'Include', exclude: 'Exclude' }
-export function CollectionWizard({ collection, onClose, onDone }: { collection?: any } & Done) {
+export function CollectionWizard({ collection, people, onClose, onDone }: { collection?: any; people?: boolean } & Done) {
+  const users: boolean = collection?.users ?? people ?? false
   const [f, setF] = useState({ name: collection?.name ?? '', description: collection?.description ?? '', limiting: String(collection?.limitingId ?? '') }), [rules, setRules] = useState<Rule[] | null>(collection ? null : [])
   const [all, setAll] = useState<any[]>([]), [devices, setDevices] = useState<any[]>([]), [error, setError] = useState(''), [edit, setEdit] = useState<{ at: number; rule: Rule } | null>(null), [pick, setPick] = useState('')
   useEffect(() => {
-    api('GET', '/collections').then((c: any[]) => { setAll(c); if (!collection) setF(x => ({ ...x, limiting: String(c.find(y => y.builtIn)?.id ?? '') })) }, e => setError(e.message))
-    api('GET', '/devices').then(setDevices, e => setError(e.message))
+    api('GET', '/collections').then((found: any[]) => { const c = found.filter(x => x.users === users); setAll(c); if (!collection) setF(x => ({ ...x, limiting: String((c.find(y => y.builtIn) ?? c[0])?.id ?? '') })) }, e => setError(e.message))
+    api('GET', users ? '/users' : '/devices').then((r: any[]) => setDevices(users ? r.map(u => ({ id: u.id, name: u.userName })) : r), e => setError(e.message))
     if (collection) api('GET', `/collections/${collection.id}/rules`).then(setRules, e => setError(e.message))
   }, [])
   const others = all.filter(c => c.id !== collection?.id), limitName = all.find(c => String(c.id) === f.limiting)?.name
   const put = (r: Rule) => { setRules(edit!.at < 0 ? [...rules!, r] : rules!.map((x, i) => i === edit!.at ? r : x)); setEdit(null); setPick('') }
-  const start = (kind: Rule['kind']) => { setError(''); setPick(''); setEdit({ at: -1, rule: { kind, name: kind === 'query' ? `Query ${rules!.filter(r => r.kind === 'query').length + 1}` : '', query: kind === 'query' ? { match: 'all', criteria: [{ class: 'os', not: false, tests: [{ field: 'name', op: 'contains', value: '' }] }] } : undefined } }) }
-  const add = () => { const id = Number(pick); if (!id) return; const k = edit!.rule.kind; put(k === 'direct' ? { kind: k, name: devices.find(d => d.id === id).name, deviceId: id } : { kind: k, name: all.find(c => c.id === id).name, otherId: id }) }
-  const picker = edit && (edit.rule.kind === 'query' ? <QueryEditor initial={edit.rule} onSave={put} onCancel={() => setEdit(null)} /> : <>
-    <Select label={edit.rule.kind === 'direct' ? 'Device' : 'Collection'} value={pick} onChange={setPick} options={[['', 'Choose…'], ...(edit.rule.kind === 'direct' ? devices : others).map(x => [String(x.id), x.name] as [string, string])]} />
+  const start = (kind: Rule['kind']) => { setError(''); setPick(''); setEdit({ at: -1, rule: { kind, name: kind === 'query' ? `Query ${rules!.filter(r => r.kind === 'query').length + 1}` : '', query: kind === 'query' ? { match: 'all', criteria: [users ? { class: 'userGroup', not: false, tests: [{ field: 'name', op: 'equals', value: '' }] } : { class: 'os', not: false, tests: [{ field: 'name', op: 'contains', value: '' }] }] } : undefined } }) }
+  const add = () => { const id = Number(pick); if (!id) return; const k = edit!.rule.kind; put(k === 'direct' ? { kind: k, name: devices.find(d => d.id === id).name, [users ? 'userId' : 'deviceId']: id } : { kind: k, name: all.find(c => c.id === id).name, otherId: id }) }
+  const picker = edit && (edit.rule.kind === 'query' ? <QueryEditor users={users} initial={edit.rule} onSave={put} onCancel={() => setEdit(null)} /> : <>
+    <Select label={edit.rule.kind === 'direct' ? users ? 'User' : 'Device' : 'Collection'} value={pick} onChange={setPick} options={[['', 'Choose…'], ...(edit.rule.kind === 'direct' ? devices : others).map(x => [String(x.id), x.name] as [string, string])]} />
     <p className="line end"><button type="button" className="primary" disabled={!pick} onClick={add}>Add rule</button><button type="button" onClick={() => setEdit(null)}>Discard</button></p></>)
   const steps: Step[] = [
     { title: 'General', leave: () => { const ok = !!f.name.trim() && !!f.limiting; setError(ok ? '' : 'Enter a name and choose a limiting collection.'); return ok }, body: <><Text label="Name" value={f.name} onChange={v => setF({ ...f, name: v })} autoFocus /><Text label="Description" value={f.description} onChange={v => setF({ ...f, description: v })} />
@@ -125,11 +128,11 @@ export function CollectionWizard({ collection, onClose, onDone }: { collection?:
     { title: 'Membership Rules', leave: () => { setError(edit ? 'Save or discard the rule you are editing first.' : ''); return !edit && !!rules }, body: !rules ? problem(error) || <p className="empty">Loading…</p> : edit ? <>{picker}{problem(error)}</> : <>
       <p className="line">Add rule: {(Object.keys(kinds) as Rule['kind'][]).map(k => <button key={k} type="button" onClick={() => start(k)}>{kinds[k]}</button>)}</p>
       {rules.length ? <table className="plain" aria-label="Rules"><thead><tr><th>Type</th><th>Name</th><th></th></tr></thead><tbody>{rules.map((r, i) => <tr key={i}><td>{kinds[r.kind]}</td><td>{r.name}</td><td className="line end">{r.kind === 'query' && <button type="button" className="small" onClick={() => setEdit({ at: i, rule: r })}>Edit</button>}<button type="button" className="small" aria-label={`Remove rule ${r.name}`} onClick={() => setRules(rules.filter((_, n) => n !== i))}>Remove</button></td></tr>)}</tbody></table> : <p className="empty">No rules yet. Without rules the collection stays empty.</p>}{problem(error)}</> },
-    { title: 'Summary', next: collection ? 'Save' : 'Create', leave: async () => { try { await api(collection ? 'PUT' : 'POST', collection ? `/collections/${collection.id}` : '/collections', { name: f.name, description: f.description, limitingId: Number(f.limiting), rules }); onDone(); return true } catch (e: any) { setError(e.message); return false } },
+    { title: 'Summary', next: collection ? 'Save' : 'Create', leave: async () => { try { await api(collection ? 'PUT' : 'POST', collection ? `/collections/${collection.id}` : '/collections', { name: f.name, description: f.description, limitingId: Number(f.limiting), rules, users }); onDone(); return true } catch (e: any) { setError(e.message); return false } },
       body: <><dl className="props"><dt>Name</dt><dd>{f.name}</dd><dt>Limiting collection</dt><dd>{limitName}</dd><dt>Rules</dt><dd>{rules?.map(r => `${kinds[r.kind]}: ${r.name}`).join('; ') || 'None'}</dd></dl>{problem(error)}</> },
     { title: 'Completion', final: true, next: 'Close', body: <p className="banner ok">Collection {f.name} was {collection ? 'saved' : 'created'} and its members were updated.</p> },
   ]
-  return <Dialog title={collection ? `${collection.name} Properties` : 'Create Device Collection Wizard'} wide onClose={onClose} footer={null}><WizardPages steps={steps} onCancel={onClose} onFinish={onClose} busyText="Working…" /></Dialog>
+  return <Dialog title={collection ? `${collection.name} Properties` : `Create ${users ? 'User' : 'Device'} Collection Wizard`} wide onClose={onClose} footer={null}><WizardPages steps={steps} onCancel={onClose} onFinish={onClose} busyText="Working…" /></Dialog>
 }
 
 export function DirectoryEditor({ directory: d, onClose, onDone }: { directory?: any } & Done) {

@@ -38,8 +38,8 @@ export async function software({ page, tree, ribbon, dialog, fill, click, shot, 
   // A package program that fails, seen by the administrator with its code
   await node('Software Library'); await node('Packages'); const pack = row(/Lab Tool/); await pack.click(); await click('Programs', ribbon); await fill('Name', 'Broken', dialog); await fill('Command', 'cmd.exe /c exit 1603', dialog); await click('OK', dialog); await dialog.waitFor({ state: 'hidden' })
   await page.waitForTimeout(500); await click('Refresh', ribbon); await until('program counted', async () => !(await ribbon.getByRole('button', { name: 'Deploy', exact: true }).isDisabled()))
-  await click('Deploy', ribbon); await dialog.getByLabel('Program').selectOption('Broken'); await dialog.getByLabel('Collection').selectOption(collection); await next(); await dialog.getByLabel('Purpose').selectOption('required'); await next(); await next(); await next(); await click('Deploy', dialog); await click('Close', wizard)
-  await node('Monitoring'); await node('Deployments'); await row(/Broken.*Error/).click(long); await page.getByText(/ended with code 1603/).waitFor(); await shot('deployment-failed')
+  await click('Deploy', ribbon); await dialog.getByLabel('Program').selectOption('Broken'); await dialog.getByLabel('Collection').selectOption(collection); await next(); await dialog.getByLabel('Purpose').selectOption('required'); await next(); await dialog.getByLabel('Repeat').selectOption('weeks'); await fill('Every (weeks)', '2', dialog); await shot('deploy-repeat'); await next(); await next(); await dialog.getByText('Every 2 weeks').waitFor(); await click('Deploy', dialog); await click('Close', wizard)
+  await node('Monitoring'); await node('Deployments'); await row(/Broken.*Error/).click(long); await page.getByText(/ended with code 1603/).waitFor(); await tab('Summary'); await page.getByText('Every 2 weeks').waitFor(); await shot('deployment-failed')
   await click('Delete', ribbon); await click('Delete', dialog.locator('footer')); await row(/Broken/).waitFor({ state: 'detached' })
 
   // Offered instead of required: Software Center shows it, removes it and installs it again

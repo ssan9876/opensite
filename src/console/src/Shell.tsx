@@ -99,7 +99,7 @@ export function Shell({ me, site, signOut, reloadSite }: { me: Me; site: any; si
           <section className="detail" aria-label="Details">{sel ? <Details node={node} row={sel} /> : wait('Select an item to see its details.')}</section>
         </> : <div className="overview"><h1>{node.label}</h1><ul>{node.children!.filter(n => visible(n, me)).map(n => <li key={n.id}><button type="button" onClick={() => { setOpen(o => new Set(o).add(n.id)); go(n.id) }}><Icon name={n.icon} size={26} /><span><strong>{n.label}</strong></span></button></li>)}</ul></div>}
       </main>
-      <footer className="status"><span>{error ? 'Not connected' : 'Ready'}</span><span>{me.roles.join(', ')}</span><span>Version {site?.version}</span></footer>
+      <footer className="status"><span>{error ? 'Not connected' : 'Ready'}</span><span>{me.roles.join(', ')}{me.limits && `, limited to ${me.limits.join(', ')}`}</span><span>Version {site?.version}</span></footer>
       {menu && <ContextMenu {...menu} onClose={() => setMenu(null)} />}
       {dialog}
     </div>

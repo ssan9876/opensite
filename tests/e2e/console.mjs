@@ -6,6 +6,7 @@ import { mkdirSync } from 'node:fs'
 import { devices } from './devices.mjs'
 import { distribution } from './distribution.mjs'
 import { osd } from './osd.mjs'
+import { hardening, limited } from './hardening.mjs'
 
 const { URL: url = 'https://localhost:8643', SETUP_TOKEN, DB = 'localhost;5441;opensite_test;lab-only-password', SHOTS = 'shots', CHANNEL = 'msedge', SITE_HOST = 'localhost', CONTENT } = process.env
 mkdirSync(SHOTS, { recursive: true })
@@ -49,7 +50,7 @@ const tree = page.getByRole('navigation', { name: 'Console' }), ribbon = page.ge
 await tree.getByRole('button', { name: 'Servers and Site System Roles' }).click(); await page.getByRole('row', { name: /Site server/ }).click(); await page.getByText('OK', { exact: true }).first().waitFor(); await shot('servers')
 await tree.getByRole('button', { name: 'Administrative Users' }).click(); await page.getByRole('row', { name: /admin/ }).waitFor()
 await click('Add User', ribbon); await fill('User name', 'viewer', dialog); await fill('Display name', 'Vic Viewer', dialog); await fill('Temporary password', 'temporary pass 12', dialog); await shot('add-user')
-await click('Next >', dialog); await dialog.getByLabel(/Read-only Analyst/).check(); await shot('add-user-roles'); await click('Next >', dialog); await click('Create', dialog); await dialog.getByText('User viewer was created.').waitFor(); await click('Close', dialog.locator('.wizard'))
+await click('Next >', dialog); await dialog.getByLabel(/Read-only Analyst/).check(); await shot('add-user-roles'); await click('Next >', dialog); await click('Next >', dialog); await click('Create', dialog); await dialog.getByText('User viewer was created.').waitFor(); await click('Close', dialog.locator('.wizard'))
 await page.getByRole('row', { name: /viewer/ }).click({ button: 'right' }); await page.getByRole('menu').waitFor(); await shot('context-menu'); await page.keyboard.press('Escape')
 await page.getByRole('row', { name: /viewer/ }).dblclick(); await dialog.getByLabel('Display name').fill('Vic the Viewer'); await click('OK', dialog); await page.getByRole('cell', { name: 'Vic the Viewer' }).waitFor()
 await page.getByRole('row', { name: /^admin admin/ }).click(); assert(await ribbon.getByRole('button', { name: 'Delete' }).isDisabled(), 'own account must not be deletable')
@@ -60,13 +61,14 @@ await tree.getByRole('button', { name: 'Monitoring' }).click(); await tree.getBy
 if (!(await tree.getByRole('button', { name: 'Audit Log' }).isVisible())) await tree.getByRole('button', { name: 'System Status' }).click()
 await tree.getByRole('button', { name: 'Audit Log' }).click(); await page.getByRole('row', { name: /Create role/ }).first().click(); await shot('audit')
 const agent = await devices({ page, tree, ribbon, dialog, fill, click, shot, work: process.env.WORK ?? SHOTS })
-try { await distribution({ page, tree, ribbon, dialog, fill, click, shot, work: process.env.WORK ?? SHOTS, agent: !!agent }); await osd({ page, tree, ribbon, dialog, fill, click, shot }); await agent?.block() } finally { agent?.stop() }
+try { await distribution({ page, tree, ribbon, dialog, fill, click, shot, work: process.env.WORK ?? SHOTS, agent: !!agent }); await osd({ page, tree, ribbon, dialog, fill, click, shot }); if (agent) await hardening({ page, tree, ribbon, dialog, fill, click, shot, work: process.env.WORK ?? SHOTS, collection: 'Windows 11 with Spooler' }); await agent?.block() } finally { agent?.stop() }
 
 await page.getByRole('button', { name: /admin ▾/ }).click(); await page.getByRole('menuitem', { name: 'Sign out' }).click()
 await fill('User name', 'viewer'); await fill('Password', 'temporary pass 12'); await click('Sign in')
 await fill('Current password', 'temporary pass 12', dialog); await fill('New password', 'quiet river passage 7', dialog); await fill('Confirm new password', 'quiet river passage 7', dialog); await shot('forced-change'); await click('Change password', dialog)
 await tree.getByRole('button', { name: 'Administration' }).click(); await tree.getByRole('button', { name: 'Administrative Users' }).click(); await page.getByRole('row', { name: /viewer/ }).waitFor()
 assert(await ribbon.getByRole('button', { name: 'Add User' }).isDisabled(), 'a read-only user must not be able to add users'); await shot('viewer')
+if (agent) { await page.getByRole('button', { name: /viewer ▾|Vic.* ▾/ }).click(); await page.getByRole('menuitem', { name: 'Sign out' }).click(); await limited({ page, tree, ribbon, dialog, fill, click, shot, collection: 'Windows 11 with Spooler' }) }
 await page.emulateMedia({ colorScheme: 'dark' }); await shot('dark')
 assert.deepEqual(problems, [])
 await browser.close()

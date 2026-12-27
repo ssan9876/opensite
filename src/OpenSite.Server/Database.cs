@@ -37,7 +37,12 @@ public sealed class Database(DataDirectory data) : IAsyncDisposable
     public async Task<NpgsqlConnection> Open(CancellationToken ct = default) =>
         IsConfigured ? await _source!.OpenConnectionAsync(ct) : throw new InvalidOperationException("The site is not configured.");
 
-    public static async Task Migrate(NpgsqlConnection db)
+    static List<(string Resource, string File, int Version)> Scripts() => Assembly.GetExecutingAssembly().GetManifestResourceNames().Where(n => n.Contains(".Sql.") && n.EndsWith(".sql"))
+        .Select(n => (Resource: n, File: n[(n.IndexOf(".Sql.") + 5)..])).Select(s => (s.Resource, s.File, Version: int.Parse(s.File[..3]))).OrderBy(s => s.Version).ToList();
+    public static int Latest { get; } = Scripts()[^1].Version;
+
+    /// <param name="upTo">Stops at an earlier version, for restoring a backup of it.</param>
+    public static async Task Migrate(NpgsqlConnection db, int upTo = int.MaxValue)
     {
         await db.ExecuteAsync("select pg_advisory_lock(@MigrationLock)", new { MigrationLock });
         try
@@ -45,12 +50,10 @@ public sealed class Database(DataDirectory data) : IAsyncDisposable
             await db.ExecuteAsync("create table if not exists schema_version (version int primary key, name text not null, applied_at timestamptz not null default now())");
             var current = await db.ExecuteScalarAsync<int>("select coalesce(max(version), 0) from schema_version");
             var asm = Assembly.GetExecutingAssembly();
-            var scripts = asm.GetManifestResourceNames().Where(n => n.Contains(".Sql.") && n.EndsWith(".sql"))
-                .Select(n => (Resource: n, File: n[(n.IndexOf(".Sql.") + 5)..])).Select(s => (s.Resource, s.File, Version: int.Parse(s.File[..3])))
-                .OrderBy(s => s.Version).ToList();
+            var scripts = Scripts();
             if (current > scripts[^1].Version)
                 throw new InvalidOperationException($"The database is version {current}, newer than this server supports ({scripts[^1].Version}). Upgrade the server.");
-            foreach (var s in scripts.Where(s => s.Version > current))
+            foreach (var s in scripts.Where(s => s.Version > current && s.Version <= upTo))
             {
                 using var reader = new StreamReader(asm.GetManifestResourceStream(s.Resource)!);
                 await using var tx = await db.BeginTransactionAsync();

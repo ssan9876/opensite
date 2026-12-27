@@ -16,7 +16,7 @@ export async function devices({ page, tree, ribbon, dialog, fill, click, shot, w
     await dialog.getByText('Connected to lab.test (LABTEST).').waitFor(); await dialog.getByLabel(/Allow users of this domain/).check(); await shot('ad-discovery'); await click('Connect', dialog); await click('Close', wizard)
     await row(/lab\.test OK/).click(); await shot('ad')
     await node('Administrative Users'); await click('Add User', ribbon); await pick('Account', 'domain'); await fill('Find', 'alice', dialog); await dialog.getByLabel('User', { exact: true }).selectOption({ index: 0 }); await shot('add-ad-user')
-    await click('Next >', dialog); await dialog.getByLabel(/Read-only Analyst/).check(); await click('Next >', dialog); await click('Create', dialog); await click('Close', wizard); await row(/LABTEST\\alice.*Active Directory/).waitFor()
+    await click('Next >', dialog); await dialog.getByLabel(/Read-only Analyst/).check(); await click('Next >', dialog); await click('Next >', dialog); await click('Create', dialog); await click('Close', wizard); await row(/LABTEST\\alice.*Active Directory/).waitFor()
     await node('Assets and Compliance'); await node('Users'); await row(/LABTEST\\bob/).click(); await shot('users')
   }
   if (!process.env.AGENT) return

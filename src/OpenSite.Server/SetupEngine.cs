@@ -118,6 +118,27 @@ public sealed partial class SetupEngine(DataDirectory data, Pki pki)
                 """, new { name, description, permissions }, tx);
     }
 
+    [GeneratedRegex("^[a-z_][a-z0-9_]{0,62}$")] private static partial Regex DatabasePattern();
+    static string Name(DatabaseSettings d) => DatabasePattern().IsMatch(d.Name) ? d.Name : throw new SetupException("The database name can have lower-case letters, digits and underscores.");
+
+    /// <returns>Whether it was created now. Only then may it be dropped after a failure.</returns>
+    public static async Task<bool> CreateDatabase(DatabaseSettings d)
+    {
+        await using var admin = new NpgsqlConnection(d.ConnectionString("postgres"));
+        await admin.OpenAsync();
+        if (await admin.ExecuteScalarAsync<bool>("select exists (select 1 from pg_database where datname = @Name)", new { d.Name })) return false;
+        await admin.ExecuteAsync($"create database {Name(d)} encoding 'UTF8' template template0");
+        return true;
+    }
+
+    public static async Task DropDatabase(DatabaseSettings d)
+    {
+        NpgsqlConnection.ClearAllPools();
+        await using var admin = new NpgsqlConnection(d.ConnectionString("postgres"));
+        await admin.OpenAsync();
+        await admin.ExecuteAsync($"drop database if exists {Name(d)}");
+    }
+
     public async Task Install(SetupRequest r, Action<string> progress)
     {
         await Gate.WaitAsync();
@@ -131,16 +152,7 @@ public sealed partial class SetupEngine(DataDirectory data, Pki pki)
             progress("Checking the database");
             if (await CheckDatabase(r.Database) is { Status: "Fail" } d) throw new SetupException($"{d.Detail} {d.Fix}");
 
-            await using (var admin = new NpgsqlConnection(r.Database.ConnectionString("postgres")))
-            {
-                await admin.OpenAsync();
-                if (!await admin.ExecuteScalarAsync<bool>("select exists (select 1 from pg_database where datname = @Name)", new { r.Database.Name }))
-                {
-                    progress("Creating the database");
-                    await admin.ExecuteAsync($"create database {r.Database.Name} encoding 'UTF8' template template0"); // name validated above
-                    created = true;
-                }
-            }
+            created = await CreateDatabase(r.Database);
             await using var db = new NpgsqlConnection(r.Database.ConnectionString());
             await db.OpenAsync();
             progress("Creating tables");
@@ -171,10 +183,7 @@ public sealed partial class SetupEngine(DataDirectory data, Pki pki)
         catch when (created && data.LoadConfig() is null)
         {
             // Remove only the database this attempt created, so setup can simply be run again.
-            NpgsqlConnection.ClearAllPools();
-            await using var admin = new NpgsqlConnection(r.Database.ConnectionString("postgres"));
-            await admin.OpenAsync();
-            await admin.ExecuteAsync($"drop database if exists {r.Database.Name}");
+            await DropDatabase(r.Database);
             throw;
         }
         finally { Gate.Release(); }

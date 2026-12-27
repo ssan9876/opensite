@@ -21,6 +21,7 @@ export async function api<T = any>(method: string, path: string, body?: unknown,
   return data as T
 }
 
-export interface Me { id: number; userName: string; displayName: string; mustChangePassword: boolean; permissions: string[]; roles: string[] }
-export const can = (me: Me, p: string) => me.permissions.includes('*') || me.permissions.includes(p)
+export interface Me { id: number; userName: string; displayName: string; mustChangePassword: boolean; permissions: string[]; roles: string[]; /** Collections that this account is limited to, or null. */ limits: string[] | null }
+/** A permission that ends with "!" concerns the whole site, so an account with a limit does not have it. */
+export const can = (me: Me, p: string): boolean => p.endsWith('!') ? !me.limits && can(me, p.slice(0, -1)) : me.permissions.includes('*') || me.permissions.includes(p)
 export const when = (s?: string | null) => (s && !s.startsWith('0001') && !s.startsWith('-') ? new Date(s).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'Never')
