@@ -154,14 +154,14 @@ public static class OsdApi
 
     static void MapSequences(RouteGroupBuilder api)
     {
-        api.MapGet("/task-sequences", async (Database data) =>
+        api.MapGet("/task-sequences", async (HttpContext c, Database data) =>
         {
             await using var db = await data.Open();
             return await db.QueryAsync("""
-                select s.id, s.name, s.description, s.revision, s.erases, s.in_windows as "inWindows", s.captures, i.name as "bootImage", s.created_by as "createdBy", s.created_at as "createdAt", s.changed_at as "changedAt", (select count(*)::int from deployment d where d.sequence_id = s.id) as deployments,
+                select s.id, s.name, s.description, s.revision, s.erases, s.in_windows as "inWindows", s.captures, i.name as "bootImage", s.created_by as "createdBy", s.created_at as "createdAt", s.changed_at as "changedAt", (select count(*)::int from deployment d where d.sequence_id = s.id and collection_in_scope(d.collection_id, @Scope)) as deployments,
                     array(select o.name from task_sequence_use u join os_image o on o.id = u.image_id where u.sequence_id = s.id order by 1) as images
                 from task_sequence s join os_image i on i.id = s.boot_image_id order by s.name
-                """);
+                """, new { c.User().Scope });
         }).Needs(Permissions.OsdRead).Limited(Limit.Open);
 
         api.MapGet("/task-sequences/{id:int}", async (int id, Database data) =>
@@ -375,6 +375,7 @@ public static class OsdApi
             await CollectionEvaluator.Hold(db, tx);
             await db.ExecuteAsync("lock table device in share row exclusive mode", transaction: tx);
             if (await db.ExecuteScalarAsync<string?>("select name from device where hardware_id = @hardware or macs && @macs limit 1", new { hardware, macs }, tx) is { } same) return Auth.Problem(409, $"The site already knows this computer as {same}.");
+            var before = await Exposure.Look(db, tx);
             var id = await db.ExecuteScalarAsync<int>("insert into device (name, hardware_id, macs) values (@name, @hardware, @macs) returning id", new { name, hardware, macs }, tx);
             if (r.CollectionId is { } to)
             {
@@ -382,6 +383,7 @@ public static class OsdApi
                 await db.ExecuteAsync("insert into collection_rule (collection_id, kind, device_id) values (@to, 'direct', @id)", new { to, id }, tx);
             }
             await CollectionEvaluator.Run(db, tx);
+            if (await before.Refused(c, db, tx) is { } bad) return bad;
             await c.Audit(db, "Import computer", "Device", name, detail: string.Join(" ", macs.Append(hardware).OfType<string>()), tx: tx);
             await tx.CommitAsync();
             return Results.Ok(new { id });

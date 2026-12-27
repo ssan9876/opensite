@@ -4,6 +4,41 @@ using Npgsql;
 
 namespace OpenSite.Server;
 
+/// <summary>
+/// Changing who is in a collection can have the same effect as deploying to it, or as removing its protection. This compares membership before and after a change
+/// made by an administrator, in the same transaction, and asks for the same permission and the same limit.
+/// </summary>
+public sealed class Exposure
+{
+    const string Targets = """
+        select m.collection_id, m.device_id from collection_member m where exists (select 1 from deployment d join task_sequence t on t.id = d.sequence_id where d.collection_id = m.collection_id and d.enabled and d.required and (t.erases or t.captures))
+            and not exists (select 1 from collection_member x join collection p on p.id = x.collection_id and p.protected where x.device_id = m.device_id)
+        """, Protected = "select distinct m.device_id from collection_member m join collection c on c.id = m.collection_id and c.protected";
+    HashSet<(int Collection, int Device)> _targets = [];
+    HashSet<int> _protected = [];
+
+    /// <summary>Called with the lock held, before the change.</summary>
+    public static async Task<Exposure> Look(NpgsqlConnection db, NpgsqlTransaction tx)
+    {
+        if (await db.ExecuteScalarAsync<bool>("select exists (select 1 from collection where protected) or exists (select 1 from deployment where sequence_id is not null and required and enabled)", transaction: tx)) await CollectionEvaluator.Run(db, tx); // what changed by itself is not this change
+        return new() { _targets = (await db.QueryAsync<(int, int)>(Targets, transaction: tx)).ToHashSet(), _protected = (await db.QueryAsync<int>(Protected, transaction: tx)).ToHashSet() };
+    }
+
+    /// <summary>Why the change is not allowed, or null. The caller has evaluated the collections again.</summary>
+    public async Task<(int Status, string Text)?> Problem(NpgsqlConnection db, NpgsqlTransaction tx, bool mayDeploy, bool limited)
+    {
+        var still = (await db.QueryAsync<int>(Protected, transaction: tx)).ToHashSet();
+        if (_protected.Any(d => !still.Contains(d)) && (!mayDeploy || limited)) return (403, "This would remove computers from a collection that is protected from operating system deployment. " + (limited ? "Your account is limited to certain collections." : "That needs the permission to deploy operating systems."));
+        var now = (await db.QueryAsync<(int Collection, int Device)>(Targets, transaction: tx)).ToList();
+        var added = now.Where(t => !_targets.Contains(t)).ToList();
+        if (added.Count == 0) return null;
+        if (!mayDeploy) return (403, $"A required task sequence that erases or captures computers is deployed here. Adding {(added.Count == 1 ? "a computer" : $"{added.Count} computers")} needs the permission to deploy operating systems.");
+        var max = await db.ExecuteScalarAsync<int>("select max_required from osd_settings", transaction: tx);
+        var most = added.Select(t => t.Collection).Distinct().Max(c => now.Count(t => t.Collection == c));
+        return most > max ? (400, $"A required task sequence would then erase or capture {most} computers. The site allows at most {max}. Switch off the deployment, or change the limit in the deployment settings.") : null;
+    }
+}
+
 /// <summary>Keeps collection membership up to date: soon after inventory arrives, and every five minutes for rules that depend on time.</summary>
 public sealed class CollectionEvaluator(Database data, ILogger<CollectionEvaluator> log) : BackgroundService
 {

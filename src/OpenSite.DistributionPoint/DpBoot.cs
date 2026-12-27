@@ -20,7 +20,10 @@ public sealed class DpBoot(DpState state, ContentWorker worker, ILogger<BootServ
         return await site.AskPxe(q, ct) is { Image: > 0 } a ? a : null;
     }
 
-    public byte[]? ReadFile(string name) { try { return File.ReadAllBytes(Path.Combine(_folder, name)); } catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return null; } }
+    /// <summary>Only what was checked against the signed hashes is handed out, from memory. The file may have been changed since.</summary>
+    public byte[]? ReadFile(string name) => _checked.GetValueOrDefault(name);
+    volatile Dictionary<string, byte[]> _checked = [];
+    byte[]? Stored(string name) { try { return File.ReadAllBytes(Path.Combine(_folder, name)); } catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return null; } }
 
     public async Task<string[]> SiteAddresses(IPAddress local, CancellationToken ct)
     {
@@ -36,17 +39,21 @@ public sealed class DpBoot(DpState state, ContentWorker worker, ILogger<BootServ
             if (settings is not null)
             {
                 Directory.CreateDirectory(_folder);
+                var good = new Dictionary<string, byte[]>();
+                string Hash(byte[] d) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(d));
                 foreach (var f in settings.Files)
                 {
                     if (!BootService.FileNames.Contains(f.Name)) continue;
                     if (f.Hash.Length == 0) throw new InvalidDataException("The site server build does not include the network boot files.");
-                    if (ReadFile(f.Name) is { } have && Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(have)) == f.Hash) continue;
+                    if ((ReadFile(f.Name) ?? Stored(f.Name)) is { } have && Hash(have) == f.Hash) { good[f.Name] = have; continue; }
                     var data = await site.Download(f.Name, ct);
-                    if (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)) != f.Hash) throw new InvalidDataException($"{f.Name} was damaged on the way.");
+                    if (Hash(data) != f.Hash) throw new InvalidDataException($"{f.Name} was damaged on the way.");
                     var path = Path.Combine(_folder, f.Name);
                     await File.WriteAllBytesAsync(path + ".tmp", data, ct);
                     File.Move(path + ".tmp", path, true);
+                    good[f.Name] = data;
                 }
+                _checked = good;
             }
             _problem = null;
             Service.Apply(settings);

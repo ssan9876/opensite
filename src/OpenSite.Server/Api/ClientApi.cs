@@ -80,6 +80,7 @@ public static class ClientApi
             foreach (var s in items.Where(s => s is not null && SoftwareStates.All.Contains(s.State)))
                 await db.ExecuteAsync("""
                     insert into deployment_status as s (deployment_id, device_id, run_no, state, code, message, changed_at) select d.id, @id, @RunNo, @State, @Code, @message, least(@at, now()) from deployment d where d.id = @Deployment and @RunNo <= d.run_no
+                        and (exists (select 1 from collection_target t where t.collection_id = d.collection_id and t.device_id = @id) or exists (select 1 from deployment_status o where o.deployment_id = d.id and o.device_id = @id))
                     on conflict (deployment_id, device_id) do update set run_no = excluded.run_no, state = excluded.state, code = excluded.code, message = excluded.message, changed_at = excluded.changed_at where excluded.run_no >= s.run_no
                     """, new { id, s.Deployment, s.RunNo, s.State, s.Code, message = Inventory.Text(s.Message, 1000), at = s.At.UtcDateTime });
             return Results.NoContent();

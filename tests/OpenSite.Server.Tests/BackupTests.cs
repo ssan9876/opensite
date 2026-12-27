@@ -58,11 +58,13 @@ public sealed class BackupTests(SiteFixture site) : IClassFixture<SiteFixture>
 
             await using var copy = new NpgsqlConnection(there.ConnectionString());
             await copy.OpenAsync();
-            foreach (var table in await db.QueryAsync<string>("select tablename from pg_tables where schemaname = 'public' and tablename not in ('schema_version', 'session', 'status_message', 'audit_log', 'backup_settings', 'site_system', 'device', 'distribution_point')"))
+            foreach (var table in await db.QueryAsync<string>("select tablename from pg_tables where schemaname = 'public' and tablename not in ('schema_version', 'session', 'status_message', 'audit_log', 'collection', 'backup_settings', 'site_system', 'device', 'distribution_point')"))
             {
                 var sum = $"select coalesce(md5(string_agg(t::text, '|' order by t::text)), '') from \"{table}\" t";
                 Assert.True(await db.ExecuteScalarAsync<string>(sum) == await copy.ExecuteScalarAsync<string>(sum), table);
             }
+            const string names = "select string_agg(name || description || coalesce(limiting_id, 0), '|' order by id) from collection";
+            Assert.Equal(await db.ExecuteScalarAsync<string>(names), await copy.ExecuteScalarAsync<string>(names));
             const string links = "select count(*) from pg_constraint where contype = 'f'";
             Assert.Equal(await db.ExecuteScalarAsync<int>(links), await copy.ExecuteScalarAsync<int>(links));
             Assert.Equal(new Pki(site.Data).CaPublic.RawData, new Pki(target).CaPublic.RawData);

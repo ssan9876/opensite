@@ -17,7 +17,9 @@ static class OsdHost
     static string Drive => Environment.GetEnvironmentVariable("SystemDrive") ?? "C:";
     static string StatePath => Path.Combine(Drive + "\\", OsdSteps.FolderName, StateName);
     /// <summary>A sequence has started on this computer and is not finished.</summary>
-    public static bool Waiting => !OsdSteps.FromMemory && File.Exists(StatePath);
+    public static bool Waiting => !OsdSteps.FromMemory && File.Exists(StatePath) && Ours(StatePath);
+    /// <summary>Everybody may create folders on a Windows drive. What is in the state runs as SYSTEM, so it must come from there too.</summary>
+    static bool Ours(string state) => PrivateFiles.Trusted(Path.GetDirectoryName(state)!) && PrivateFiles.Trusted(state);
 
     // ---- In Windows PE ----
 
@@ -86,7 +88,7 @@ static class OsdHost
             OsdState? state = null;
             for (var i = 0; i < 20 && state is null; i++, await Task.Delay(1000)) // disks may appear late
                 foreach (var d in DriveInfo.GetDrives().Where(d => d.DriveType == DriveType.Fixed && d.IsReady && d.Name[..2] != Drive))
-                    if (Path.Combine(d.Name, OsdSteps.FolderName, StateName) is var file && File.Exists(file) && JsonSerializer.Deserialize(await File.ReadAllBytesAsync(file), OsdJson.Default.OsdState) is { } s && s.Job.Run == run)
+                    if (Path.Combine(d.Name, OsdSteps.FolderName, StateName) is var file && File.Exists(file) && Ours(file) && JsonSerializer.Deserialize(await File.ReadAllBytesAsync(file), OsdJson.Default.OsdState) is { } s && s.Job.Run == run)
                     {
                         state = s with { Site = config, Address = address, Variables = new(s.Variables, StringComparer.OrdinalIgnoreCase) { ["OSDrive"] = d.Name[..2] } };
                         break;
@@ -173,7 +175,7 @@ static class OsdHost
             return false;
         }
         var work = Path.Combine(Drive + "\\", OsdSteps.FolderName);
-        PrivateFiles.CreateFolder(work);
+        PrivateFiles.SecureFolder(work);
         async Task Download(string name, string manifest, string folder, string[]? only, CancellationToken ct)
         {
             var access = await site.Locate(manifest, ct);
@@ -225,7 +227,7 @@ static class OsdHost
     static void Save(OsdState s)
     {
         var folder = OsdSteps.Folder(s);
-        PrivateFiles.CreateFolder(folder);
+        PrivateFiles.SecureFolder(folder);
         PrivateFiles.Write(Path.Combine(folder, StateName), JsonSerializer.SerializeToUtf8Bytes(s, OsdJson.Default.OsdState));
     }
 

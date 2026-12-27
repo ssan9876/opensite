@@ -25,6 +25,21 @@ static class Installer
         return "S-1-5-80-" + string.Join('-', Enumerable.Range(0, 5).Select(i => BitConverter.ToUInt32(hash, i * 4)));
     }
 
+    /// <summary>
+    /// The content folder, in a file that only administrators can write. The service can change its own settings, so an installer that runs with all rights must not
+    /// give away the folder that is named there.
+    /// </summary>
+    static string FolderFile => OperatingSystem.IsWindows() ? Path.Combine(Path.GetDirectoryName(Target)!, "content.txt") : "/var/lib/opensite-dp-upgrade/content";
+    internal static string? KnownContent(DpConfig stored)
+    {
+        if (File.Exists(FolderFile)) return File.ReadAllText(FolderFile).Trim();
+        // Before version 0.7: on Windows the service was SYSTEM, so its settings were safe; on Linux the unit names the folder
+        if (OperatingSystem.IsWindows()) return Run("sc.exe", "qc", Service).Output.Contains("LocalSystem", StringComparison.OrdinalIgnoreCase) ? stored.Content : null;
+        return File.Exists(UnitFile) && System.Text.RegularExpressions.Regex.Match(File.ReadAllText(UnitFile), "^ReadWritePaths=\"[^\"]*\" \"([^\"]+)\"\\s*$", System.Text.RegularExpressions.RegexOptions.Multiline) is { Success: true } m ? m.Groups[1].Value : null;
+    }
+
+    static void NoLink(string folder) { if (new DirectoryInfo(folder) is { Exists: true, LinkTarget: not null }) throw new InvalidOperationException($"{folder} is a link to another folder. Give the real folder with --content."); }
+
     public static bool Elevated()
     {
         if (!OperatingSystem.IsWindows()) return Environment.IsPrivilegedProcess;
@@ -96,6 +111,8 @@ static class Installer
             }
             await enroll();
             authority = Trust.Fingerprint(DpState.Load(dir)!.Authority); // the enrolment has checked it
+            NoLink(dir);
+            NoLink(content);
             if (OperatingSystem.IsWindows()) SetUpWindows(exists, dir, port, content, authority); else SetUpLinux(dir, port, content, authority);
         }
         catch when (exists) { try { Start(); } catch (InvalidOperationException) { } throw; } // an upgrade that failed must not leave the old one stopped
@@ -117,6 +134,14 @@ static class Installer
         var sid = ServiceSid(Service);
         Directory.CreateDirectory(content);
         foreach (var folder in new[] { dir, content }) Must($"Giving the service access to {folder}", "icacls.exe", folder, "/grant", $"*{sid}:(OI)(CI)M");
+        // On most drives ordinary users may change files in new folders. Computers start from these.
+        foreach (var folder in new[] { "store", "boot" }.Select(f => Path.Combine(content, f)))
+        {
+            Directory.CreateDirectory(folder);
+            NoLink(folder);
+            Must($"Protecting {folder}", "icacls.exe", folder, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", $"*{sid}:(OI)(CI)M");
+        }
+        File.WriteAllText(FolderFile, content);
 
         // The helper keeps the rights that an upgrade needs. The service may start it, but cannot change it or tell it what to do.
         if (Run("sc.exe", "query", DpUpgrade.Helper).Code == 0) Run("sc.exe", "stop", DpUpgrade.Helper);
@@ -138,8 +163,11 @@ static class Installer
         if (!Directory.Exists("/run/systemd/system")) throw new InvalidOperationException("This Linux system does not use systemd, which the distribution point needs.");
         if (Run("id", Unit).Code != 0) Must("Creating the service account", "useradd", "--system", "--user-group", "--home-dir", dir, "--no-create-home", "--shell", File.Exists("/usr/sbin/nologin") ? "/usr/sbin/nologin" : "/sbin/nologin", Unit);
         PrivateFiles.CreateFolder(content);
-        Must("Setting the owner of the data folder", "chown", "-R", $"{Unit}:{Unit}", dir);
-        Must("Setting the owner of the content folder", "chown", $"{Unit}:{Unit}", content);
+        // Only what the installer made itself, and never what a link points to: the service could have put one there
+        string[] own = [dir, content, .. new[] { "dp.json", "identity.pfx" }.Select(f => Path.Combine(dir, f)).Where(File.Exists)];
+        Must("Setting the owner of the data and content folders", "chown", ["-h", $"{Unit}:{Unit}", .. own]);
+        Directory.CreateDirectory(Path.GetDirectoryName(FolderFile)!);
+        File.WriteAllText(FolderFile, content);
         File.WriteAllText(UnitFile, $"""
             [Unit]
             Description=OpenSite distribution point
@@ -217,7 +245,7 @@ static class Installer
 
     public static void Uninstall(bool deleteContent)
     {
-        var config = DpState.Load(DpState.DefaultDir)?.Config;
+        var content = DpState.Load(DpState.DefaultDir)?.Config is { } config ? KnownContent(config) : null;
         Stop();
         if (OperatingSystem.IsWindows())
         {
@@ -225,12 +253,13 @@ static class Installer
             Run("sc.exe", "stop", DpUpgrade.Helper);
             Run("sc.exe", "delete", DpUpgrade.Helper);
             File.Delete(Path.Combine(Path.GetDirectoryName(Target)!, "upgrade.txt"));
+            File.Delete(FolderFile);
             Run("netsh.exe", "advfirewall", "firewall", "delete", "rule", $"name={Rule}");
         }
-        else { Run("systemctl", "disable", Unit); Run("systemctl", "disable", "--now", HelperUnit + ".path"); foreach (var f in new[] { UnitFile, HelperFile, WatchFile }) File.Delete(f); Run("systemctl", "daemon-reload"); }
+        else { Run("systemctl", "disable", Unit); Run("systemctl", "disable", "--now", HelperUnit + ".path"); foreach (var f in new[] { UnitFile, HelperFile, WatchFile, FolderFile }) File.Delete(f); Run("systemctl", "daemon-reload"); }
         foreach (var f in new[] { "dp.json", "identity.pfx", "content.json" }) File.Delete(Path.Combine(DpState.DefaultDir, f));
         // Only the folder this program made and filled is ever deleted
-        if (config is not null && Path.Combine(config.Content, "store") is var store && Directory.Exists(store))
+        if (content is not null && Path.Combine(content, "store") is var store && Directory.Exists(store))
             if (deleteContent) Directory.Delete(store, true); else Console.WriteLine($"Downloaded content was kept in {store}.");
         try { File.Delete(Target); File.Delete(HelperTarget); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine($"Delete {Target} by hand; the program is still in use."); }
         Console.WriteLine("The distribution point was removed. Delete it in the console as well.");

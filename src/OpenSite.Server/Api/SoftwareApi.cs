@@ -74,12 +74,12 @@ public static class SoftwareApi
 
     static void MapApplications(RouteGroupBuilder api)
     {
-        api.MapGet("/applications", async (Database data) =>
+        api.MapGet("/applications", async (HttpContext c, Database data) =>
         {
             await using var db = await data.Open();
             return await db.QueryAsync("""
                 select a.id, a.name, a.publisher, a.version, a.description, a.revision, a.created_by as "createdBy", a.created_at as "createdAt", a.changed_at as "changedAt",
-                    (select count(*)::int from app_type where app_id = a.id) as types, (select count(*)::int from deployment where app_id = a.id) as deployments,
+                    (select count(*)::int from app_type where app_id = a.id) as types, (select count(*)::int from deployment where app_id = a.id and collection_in_scope(collection_id, @Scope)) as deployments,
                     case when x.failed > 0 then 'Failed' when x.pending > 0 then 'Processing' else 'Ready' end as status, coalesce(x.error, '') as error, coalesce(x.size, 0) as size, coalesce(x.packages, 0) as packages,
                     coalesce(s.targets, 0) as targets, coalesce(s.complete, 0) as complete, coalesce(s.failed, 0) as failed
                 from application a
@@ -88,7 +88,7 @@ public static class SoftwareApi
                     left join lateral (select count(*)::int as targets, (count(*) filter (where q.state in ('Complete', 'Validating')))::int as complete, (count(*) filter (where q.state = 'Failed'))::int as failed
                         from package_status q join package p on p.id = q.package_id join app_type t on t.id = p.app_type_id where t.app_id = a.id) s on true
                 order by a.name, a.version
-                """);
+                """, new { c.User().Scope });
         }).Needs(Permissions.AppRead).Limited(Limit.Open);
 
         api.MapGet("/applications/{id:int}", async (int id, Database data) =>
@@ -112,7 +112,7 @@ public static class SoftwareApi
         api.MapPost("/applications/{id:int}/update", async (int id, HttpContext c, Database data, ContentLibrary library) =>
         {
             await using var db = await data.Open();
-            if ((await SoftwareCatalog.DeployedTo(db, id)).Length > 0 && !MayDeploy(c)) return NotAllowed();
+            if (!await SoftwareCatalog.MayChange(c, db, id, null)) return NotAllowed();
             var n = await db.ExecuteAsync("update package p set state = 'Pending', error = '' from app_type t where t.id = p.app_type_id and t.app_id = @id", new { id });
             if (n == 0) return Auth.Problem(400, "This application has no files.");
             await c.Audit(db, "Update content", "Application", await Name(db, id));
@@ -207,7 +207,7 @@ public static class SoftwareApi
             var created = id is null;
             if (id is { } existing)
             {
-                if ((await SoftwareCatalog.DeployedTo(db, existing, tx)).Length > 0 && !MayDeploy(c)) return NotAllowed();
+                if (!await SoftwareCatalog.MayChange(c, db, existing, null, tx)) return NotAllowed();
                 if (await db.ExecuteAsync("update application set name = @name, publisher = @publisher, version = @version, description = @description, revision = revision + 1, changed_at = now() where id = @id", new { id, app.name, app.publisher, app.version, app.description }, tx) == 0) return Auth.Problem(404, "The application no longer exists.");
             }
             else id = await db.ExecuteScalarAsync<int>("insert into application (name, publisher, version, description, created_by) values (@name, @publisher, @version, @description, @user) returning id", app, tx);
@@ -265,10 +265,10 @@ public static class SoftwareApi
             return await db.QueryAsync("select g.id, g.name, trim(p.name || ' ' || p.version) as package from package_program g join package p on p.id = g.package_id order by 3, 2");
         }).Needs(Permissions.AppRead).Limited(Limit.Open);
 
-        api.MapGet("/packages/{id:int}/programs", async (int id, Database data) =>
+        api.MapGet("/packages/{id:int}/programs", async (int id, HttpContext c, Database data) =>
         {
             await using var db = await data.Open();
-            return await db.QueryAsync("""select id, name, command, timeout_minutes as "timeoutMinutes", success_codes as "successCodes", restart_codes as "restartCodes", (select count(*)::int from deployment where program_id = g.id) as deployments from package_program g where package_id = @id order by name""", new { id });
+            return await db.QueryAsync("""select id, name, command, timeout_minutes as "timeoutMinutes", success_codes as "successCodes", restart_codes as "restartCodes", (select count(*)::int from deployment where program_id = g.id and collection_in_scope(collection_id, @Scope)) as deployments from package_program g where package_id = @id order by name""", new { id, c.User().Scope });
         }).Needs(Permissions.AppRead).Limited(Limit.Open);
 
         api.MapPut("/packages/{id:int}/programs", async (int id, ProgramsInput r, HttpContext c, Database data, Notifier notifier) =>
@@ -278,7 +278,7 @@ public static class SoftwareApi
             await using var tx = await db.BeginTransactionAsync();
             if (await db.ExecuteScalarAsync<string?>("select name from package where id = @id and app_type_id is null and image_id is null and not is_driver for update", new { id }, tx) is not { } name) return Auth.Problem(404, "The package no longer exists.");
             var used = await SoftwareCatalog.PackageDeployedTo(db, id, tx);
-            if (used.Length > 0 && !MayDeploy(c)) return NotAllowed();
+            if (!await SoftwareCatalog.MayChange(c, db, null, id, tx)) return NotAllowed();
             try
             {
                 if (list.Length > 50) throw new InputException("A package can have up to 50 programs.");
@@ -330,13 +330,13 @@ public static class SoftwareApi
                 """, new { id });
         }).Needs(Permissions.MonitoringRead).Limited(Limit.Deployment);
 
-        api.MapGet("/devices/{id:int}/deployments", async (int id, Database data) =>
+        api.MapGet("/devices/{id:int}/deployments", async (int id, HttpContext c, Database data) =>
         {
             await using var db = await data.Open();
             return await db.QueryAsync($"""
                 select {Columns}, coalesce(s.state, 'Unknown') as state, s.code, coalesce(s.message, '') as message, s.changed_at as "changedAt" {From} join collection_target m on m.collection_id = d.collection_id and m.device_id = @id
-                    left join deployment_status s on s.deployment_id = d.id and s.device_id = @id and s.run_no = d.run_no where d.enabled order by name
-                """, new { id });
+                    left join deployment_status s on s.deployment_id = d.id and s.device_id = @id and s.run_no = d.run_no where d.enabled and collection_in_scope(d.collection_id, @Scope) order by name
+                """, new { id, c.User().Scope });
         }).Needs(Permissions.DeviceRead).Limited(Limit.Device);
 
         api.MapPost("/deployments", (DeploymentInput r, HttpContext c, Database data, Notifier notifier) => SaveDeployment(null, r, c, data, notifier)).Needs(Permissions.AppDeploy).Limited(Limit.Self);

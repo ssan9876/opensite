@@ -20,7 +20,7 @@ try
             if (!Installer.Elevated()) { Console.Error.WriteLine(OperatingSystem.IsWindows() ? "Run this command in a PowerShell window opened with \"Run as administrator\"." : "Run this command as root, for example with sudo."); return 5; }
             var known = DpState.Load(DpState.DefaultDir);
             var keep = known is not null && Trust.Fingerprint(known.Authority).Equals(Option("--authority")?.Replace(":", ""), StringComparison.OrdinalIgnoreCase) && await StillKnown(known);
-            if (keep) { Console.WriteLine("Already joined to this site; updating the program."); await Installer.Install(Option("--authority")!, known!.Config.ListenPort, known.Config.Content, () => Task.CompletedTask); }
+            if (keep) { Console.WriteLine("Already joined to this site; updating the program."); await Installer.Install(Option("--authority")!, known!.Config.ListenPort is > 0 and < 65536 and var port ? port : throw new InvalidOperationException("The stored port is not valid."), Installer.KnownContent(known.Config) ?? Content(), () => Task.CompletedTask); }
             else await Installer.Install(Option("--authority") ?? "", ListenPort(), Content(), Join);
             return 0;
         case "uninstall":

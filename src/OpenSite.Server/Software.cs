@@ -95,6 +95,20 @@ public static class SoftwareCatalog
         with recursive users(id) as (select @app union select x.app_id from users u join (select app_id, needs_id as other from app_dependency union all select app_id, old_id from app_supersede) x on x.other = u.id)
         select distinct collection_id from deployment where app_id in (select id from users)
         """, new { app }, tx)).ToArray();
+    /// <summary>Whether a deployed task sequence uses the application, also as a dependency, or the package. It runs what it finds at that moment.</summary>
+    public static Task<bool> InSequence(NpgsqlConnection db, int? app, int? package, NpgsqlTransaction? tx = null) => db.ExecuteScalarAsync<bool>("""
+        with recursive users(id) as (select @app::int union select x.app_id from users u join (select app_id, needs_id as other from app_dependency union all select app_id, old_id from app_supersede) x on x.other = u.id)
+        select exists (select 1 from deployment d join task_sequence_use u on u.sequence_id = d.sequence_id where u.app_id in (select id from users) or u.package_id = @package or u.program_id in (select id from package_program where package_id = @package))
+        """, new { app, package }, tx);
+
+    /// <summary>Changing what computers already run needs the permission to deploy it.</summary>
+    public static async Task<bool> MayChange(Microsoft.AspNetCore.Http.HttpContext c, NpgsqlConnection db, int? app, int? package, NpgsqlTransaction? tx = null)
+    {
+        var held = Api.Auth.User(c).Permissions;
+        if (!Permissions.Has(held, Permissions.AppDeploy) && (app is { } a ? await DeployedTo(db, a, tx) : await PackageDeployedTo(db, package!.Value, tx)).Length > 0) return false;
+        return Permissions.Has(held, Permissions.OsdDeploy) || !await InSequence(db, app, package, tx);
+    }
+
     public static async Task<int[]> PackageDeployedTo(NpgsqlConnection db, int package, NpgsqlTransaction? tx = null) =>
         (await db.QueryAsync<int>("select distinct d.collection_id from deployment d join package_program g on g.id = d.program_id where g.package_id = @package", new { package }, tx)).ToArray();
 }

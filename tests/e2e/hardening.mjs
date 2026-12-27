@@ -7,7 +7,7 @@ const temporary = 'temporary pass 12', final = 'narrow bridge lantern 5'
 export async function hardening({ page, tree, ribbon, dialog, fill, click, shot, work, collection }) {
   const node = name => tree.getByRole('button', { name, exact: true }).click(), row = name => page.getByRole('row', { name }), tab = name => page.getByRole('tab', { name }).click(), wizard = dialog.locator('.wizard').first(), next = () => click('Next >', dialog)
   await node('Assets and Compliance'); await node('User Collections'); await row(/^All Users/).waitFor(); await click('Create Collection', ribbon); await fill('Name', 'Editors', dialog); await next(); await click('Query', dialog)
-  await dialog.getByLabel('Value', { exact: true }).fill('Editors'); await click('Test query', dialog); await dialog.getByText(/users match|user matches/).waitFor(); await shot('user-query'); await click('Save rule', dialog); await next(); await click('Create', dialog); await click('Close', wizard)
+  await dialog.getByLabel('Value', { exact: true }).fill('Editors'); await click('Test query', dialog); await dialog.getByText(/users match|user matches/).waitFor(); await shot('user-query'); await click('Save rule', dialog); await dialog.getByRole('cell', { name: 'Query 1' }).waitFor(); await next(); await click('Create', dialog); await click('Close', wizard)
   await row(/^Editors/).click(); await tab('Members'); await page.getByText('This collection has no members.').waitFor(); await shot('user-collections')
   await node('Device Collections'); await row(/^All Systems/).waitFor(); assert.equal(await row(/^Editors/).count(), 0)
 

@@ -32,7 +32,7 @@ public static class ContentApi
         api.MapPost("/packages/{id:int}/update", async (int id, HttpContext c, Database data, ContentLibrary library) =>
         {
             await using var db = await data.Open();
-            if ((await SoftwareCatalog.PackageDeployedTo(db, id)).Length > 0 && !Permissions.Has(c.User().Permissions, Permissions.AppDeploy)) return Auth.Problem(403, "This package is deployed to computers, so changing it needs the permission to deploy software.");
+            if (!await SoftwareCatalog.MayChange(c, db, null, id)) return Auth.Problem(403, "This package is deployed to computers, so changing it needs the permission to deploy software.");
             if (await db.ExecuteScalarAsync<string?>("update package set state = 'Pending', error = '' where id = @id and app_type_id is null and image_id is null and not is_driver returning name", new { id }) is not { } name) return Auth.Problem(404, "The package no longer exists.");
             await c.Audit(db, "Update content", "Package", name);
             library.Signal();
@@ -130,7 +130,7 @@ public static class ContentApi
         var p = new { id, name = r.Name.Trim(), manufacturer = r.Manufacturer?.Trim() ?? "", version = r.Version?.Trim() ?? "", description = r.Description?.Trim() ?? "", source = Path.GetFullPath(r.Source), user = c.User().UserName };
         try
         {
-            if (id is { } own && (await SoftwareCatalog.PackageDeployedTo(db, own)).Length > 0 && !Permissions.Has(c.User().Permissions, Permissions.AppDeploy)) return Auth.Problem(403, "This package is deployed to computers, so changing it needs the permission to deploy software.");
+            if (id is { } own && !await SoftwareCatalog.MayChange(c, db, null, own)) return Auth.Problem(403, "This package is deployed to computers, so changing it needs the permission to deploy software.");
             await using var tx = await db.BeginTransactionAsync();
             var created = id is null;
             id = await db.ExecuteScalarAsync<int?>(created ? "insert into package (name, manufacturer, version, description, source, created_by) values (@name, @manufacturer, @version, @description, @source, @user) returning id"
