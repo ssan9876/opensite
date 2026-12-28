@@ -27,7 +27,7 @@ try
             return 0;
         }
         case "osd": return await OsdHost.InWindowsPe();
-        case "osd-register": return Register();
+        case "osd-register": StartTime.Extend(); return Register();
         case "enroll": await Enroll(); return 0;
         case "install": return await Install();
         case "uninstall": return Uninstall();

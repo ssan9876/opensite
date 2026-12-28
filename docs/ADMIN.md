@@ -47,6 +47,25 @@ That also moves a Windows distribution point from the SYSTEM account to one that
 inside it, and can deploy existing software and task sequences to them. Whatever the roles say, they cannot change software, images, servers, settings or other users,
 nor the collection that is the limit. At least one Full Administrator must stay without a limit.
 
+## Choose who can open the console
+
+**Security > Consoles > Console Access** has two settings. Neither affects agents, distribution points or network boot.
+
+**Only allow approved consoles** stops sign-in from web browsers. Every OpenSite Console app has its own key, which Windows does not give out again.
+
+1. Sign in once with the app. It appears under **Consoles** as *Waiting*.
+2. Compare its code with the one in the app under **Help > About**, then choose **Approve**.
+3. Turn the setting on **from an approved app**. Browsers and consoles without approval are signed out.
+
+From then on, a new app is refused at its first sign-in but added to the list, so another administrator can approve it.
+The key belongs to one Windows user and one server address: another user, or connecting by IP address instead of name, needs an approval of its own.
+The web pages themselves can still be opened in a browser, but they only say to use the app.
+
+**Allowed addresses** limits the console to certain computers or networks. The site server itself is always allowed.
+
+The site refuses changes that would lock out the console you are using. If you are locked out anyway, for example because the only approved PC is gone,
+run `opensite-server reset-console-access` on the site server. It allows browsers and all addresses again; approvals stay.
+
 ## Size
 
 Measured with 1,000 simulated agents on one machine with 12 processor cores that also ran PostgreSQL and the agents: all enrolled in 9 seconds and sent their inventory in 5.
@@ -65,4 +84,4 @@ To repeat the test on a **test site**: `dotnet run --project tests/load -c Relea
 | `C:\Program Files\OpenSite Agent\agent.log` | One computer: policy, downloads, installations, upgrades |
 | `journalctl -u opensite-dp -u opensite-dp-upgrade` | One Linux distribution point |
 
-`opensite-server reset-password <user>` lets a locked-out administrator in again. `opensite-server fingerprint` shows the certificate to compare.
+`opensite-server reset-password <user>` lets a locked-out administrator in again. `opensite-server reset-console-access` allows web browsers and all addresses again. `opensite-server fingerprint` shows the certificate to compare.

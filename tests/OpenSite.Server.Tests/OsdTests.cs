@@ -95,9 +95,28 @@ public sealed class RunnerTests
         Assert.Equal("A & B <x>", x.Descendants(u + "RegisteredOwner").Single().Value);
         Assert.Equal("cmd.exe /d /c \"\"%SystemDrive%\\Program Files\\OpenSite Agent\\opensite-agent.exe\" osd-register\"", x.Descendants(u + "Path").Single().Value);
         Assert.Empty(x.Descendants(u + "ProductKey"));
-        Assert.Equal("pwAdministratorPassword", Encoding.Unicode.GetString(Convert.FromBase64String(x.Descendants(u + "Value").Single().Value)));
+        Assert.Equal("pwAdministratorPassword", Encoding.Unicode.GetString(Convert.FromBase64String(x.Descendants(u + "AdministratorPassword").Single().Element(u + "Value")!.Value)));
+        Assert.Empty(x.Descendants(u + "LocalAccount"));
         Assert.All(x.Descendants(u + "component"), c => Assert.Equal("amd64", c.Attribute("processorArchitecture")!.Value));
     }
+
+    [Theory]
+    [InlineData(null, null, "en-GB", "en-GB", "en-GB", "en-GB")]
+    [InlineData("de-DE", null, "en-US", "de-DE", "de-DE", "en-US")]
+    [InlineData("de-DE", "0409:00000409", "en-US", "0409:00000409", "de-DE", "en-US")]
+    [InlineData("", "", null, "en-US", "en-US", null)]
+    public void Windows_never_has_to_ask_for_region_or_keyboard(string? region, string? keyboard, string? image, string input, string locale, string? shown)
+    {
+        XNamespace u = "urn:schemas-microsoft-com:unattend";
+        var x = XDocument.Load(new MemoryStream(Unattend.Build(new("PC1", "pw", null, null, null, null, region, keyboard, "x64", image))));
+        Assert.Equal(input, x.Descendants(u + "InputLocale").Single().Value);
+        Assert.Equal(locale, x.Descendants(u + "SystemLocale").Single().Value);
+        Assert.Equal(locale, x.Descendants(u + "UserLocale").Single().Value);
+        Assert.Equal(shown, x.Descendants(u + "UILanguage").SingleOrDefault()?.Value);
+    }
+
+    [Theory, InlineData("Default system UI language : en-US", "en-US"), InlineData("  Default system UI language : zh-Hans-CN ", "zh-Hans-CN"), InlineData("System locale : de-DE", null), InlineData("", null)]
+    public void The_language_of_an_image_is_read_from_dism(string line, string? language) => Assert.Equal(language, Unattend.LanguageIn(line));
 }
 
 /// <summary>Network boot over real sockets on the loopback address.</summary>

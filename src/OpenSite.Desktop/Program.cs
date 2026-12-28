@@ -47,15 +47,17 @@ sealed class ConsoleWindow : Form
         view.DropDownItems.Add("Zoom &Out", null, (_, _) => _web.ZoomFactor = Math.Max(0.5, _web.ZoomFactor - 0.1));
         view.DropDownItems.Add("&Actual Size", null, (_, _) => _web.ZoomFactor = 1);
         var help = new ToolStripMenuItem("&Help");
-        help.DropDownItems.Add("&About OpenSite Console", null, (_, _) => MessageBox.Show(this,
-            $"OpenSite Console {typeof(Program).Assembly.GetName().Version!.ToString(3)}\nConnected to: {_server?.Authority ?? "nothing"}", "About", MessageBoxButtons.OK, MessageBoxIcon.Information));
+        help.DropDownItems.Add("&About OpenSite Console", null, (_, _) => { using var d = new AboutDialog(_server); d.ShowDialog(this); });
         menu.Items.AddRange([file, view, help]);
         MainMenuStrip = menu;
+        Brand.Menu(menu);
         Controls.Add(_web);
         Controls.Add(menu);
     }
 
     void Send(string command) { if (_server is not null) _web.CoreWebView2?.PostWebMessageAsString(command); }
+
+    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Brand.TitleBar(this); }
 
     protected override async void OnShown(EventArgs e)
     {
@@ -77,6 +79,7 @@ sealed class ConsoleWindow : Form
         core.Settings.AreBrowserAcceleratorKeysEnabled = false;
         core.ServerCertificateErrorDetected += OnCertificate;
         core.NavigationStarting += (_, n) => { if (!SameServer(n.Uri)) n.Cancel = true; };
+        core.WebMessageReceived += OnMessage;
         core.NewWindowRequested += (_, n) =>
         {
             n.Handled = true;
@@ -84,6 +87,22 @@ sealed class ConsoleWindow : Form
         };
         core.DocumentTitleChanged += (_, _) => Text = _server is null ? "OpenSite Console" : $"OpenSite Console - {_server.Host}";
         Connect(_startAddress ?? (_settings.LastServer.Length > 0 ? _settings.LastServer : null));
+    }
+
+    /// <summary>The sign-in page asks this app to prove which console it is.</summary>
+    void OnMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        if (!SameServer(e.Source)) return;
+        try
+        {
+            using var m = System.Text.Json.JsonDocument.Parse(e.WebMessageAsJson);
+            if (m.RootElement is not { ValueKind: System.Text.Json.JsonValueKind.Object } o || !o.TryGetProperty("type", out var t) || t.ToString() != "sign" || !o.TryGetProperty("challenge", out var c)) return;
+            if (ConsoleKey.Prove(_server!, c.ToString()) is { } proof) _web.CoreWebView2.PostWebMessageAsJson(System.Text.Json.JsonSerializer.Serialize(proof));
+        }
+        catch (CryptographicException x)
+        {
+            MessageBox.Show(this, "Windows could not use the key of this console, so the site cannot recognise it.\n\n" + x.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     bool SameServer(string uri) => _server is not null && Uri.TryCreate(uri, UriKind.Absolute, out var u) && u.Scheme == _server.Scheme && u.Authority == _server.Authority;
@@ -166,8 +185,12 @@ sealed class ConnectDialog : Form
         grid.Controls.Add(new Label { Text = "Site server name or address:", AutoSize = true });
         grid.Controls.Add(_address);
         grid.Controls.Add(buttons);
-        Controls.Add(grid);
+        var stack = new TableLayoutPanel { AutoSize = true, ColumnCount = 1, Margin = Padding.Empty };
+        stack.Controls.Add(Brand.Banner(this));
+        stack.Controls.Add(grid);
+        Controls.Add(stack);
         AcceptButton = ok;
         CancelButton = cancel;
     }
+    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Brand.TitleBar(this); }
 }

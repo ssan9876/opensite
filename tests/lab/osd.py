@@ -2,6 +2,7 @@
 import http.cookiejar, json, os, re, shutil, ssl, subprocess, sys, time, urllib.error, urllib.request
 W, BASE = '/lab/osd', 'https://10.77.0.1:8653'
 CAPTURE, AGAIN, MEDIA = os.environ.get('MODE') == 'capture', os.environ.get('MODE') == 'again', os.environ.get('MEDIA')
+WINDOWS = os.environ.get('MODE') == 'windows'
 tls = ssl._create_unverified_context()
 web = urllib.request.build_opener(urllib.request.HTTPSHandler(context=tls), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
@@ -44,7 +45,14 @@ def prepare(dp):
     else:
         api(f'/distribution-points/{target}', {**own, 'pxe': True}, 'PUT')
     boot = api('/images/boot', {'name': 'Windows PE', 'source': src + 'winpe.wim', 'dpIds': [target]})['id']
-    image = api('/images/os', {'name': 'Stand-in', 'source': src + 'standin.wim', 'dpIds': [target]})['id']
+    index = 1
+    if WINDOWS:
+        inside = api('/image-source?path=' + src + 'windows.iso')
+        for i in inside: print(i['inner'], i['size'] >> 20, 'MB', [(e['index'], e['name'], e['architecture']) for e in i['editions']], flush=True)
+        install = next(i for i in inside if 'install.' in i['inner'])
+        index = next(e['index'] for e in install['editions'] if 'Enterprise' in e['name'])
+        image = api('/images/os', {'name': 'Windows', 'source': src + 'windows.iso', 'inner': install['inner'], 'dpIds': [target]})['id']
+    else: image = api('/images/os', {'name': 'Stand-in', 'source': src + 'standin.wim', 'dpIds': [target]})['id']
     os.makedirs(src + 'app'); open(src + 'app/setup.cmd', 'w').write('@echo off\r\nmkdir "%SystemDrive%\\Apps" 2>nul\r\ncopy "%~dp0data.txt" "%SystemDrive%\\Apps\\%1.txt"\r\nif "%1"=="first" exit /b 3010\r\nexit /b 0\r\n')
     open(src + 'app/data.txt', 'w').write('hello')
     apps = [api('/applications', {'name': 'App ' + n, 'version': '1.0', 'publisher': 'Lab', 'types': [{'name': 'Files', 'install': 'setup.cmd ' + n, 'source': src + 'app', 'detection': [{'kind': 'file', 'path': f'%SystemDrive%\\Apps\\{n}.txt', 'test': 'exists'}]}]})['id'] for n in ('first', 'second')]
@@ -53,13 +61,13 @@ def prepare(dp):
         for r in rows:
             if r['status'] == 'Failed': sys.exit(f'{r["name"]}: {r["error"]}')
         return rows if all(r['status'] == 'Ready' for r in rows) else None
-    until('content read', everything, 120)
+    until('content read', everything, 1800 if WINDOWS else 120)
     for a in apps: api(f'/applications/{a}/targets', {'dpIds': [target], 'groupIds': []}, 'PUT')
     def step(id, type, name, **k): return {'id': id, 'type': type, 'name': name, **k}
     steps = [
         step('g1', 'group', 'Prepare', children=[
             step('disk', 'partition-disk', 'Partition Disk'),
-            step('image', 'apply-image', 'Apply Operating System', settings={'image': str(image), 'index': '1'}),
+            step('image', 'apply-image', 'Apply Operating System', settings={'image': str(image), 'index': str(index)}),
             step('win', 'windows-settings', 'Windows Settings', settings={'computerName': 'OSD-%SerialNumber%', 'timeZone': 'UTC'}),
             step('flat', 'run-command', 'Make the stand-in start from disk', settings={'command': 'bcdedit /store %EfiDrive%\\EFI\\Microsoft\\Boot\\BCD /set {default} winpe yes'}),
             step('agent', 'setup-agent', 'Setup Windows and Agent')]),
@@ -67,6 +75,7 @@ def prepare(dp):
         step('apps', 'install-application', 'Install Applications', settings={'apps': f'{apps[1]}' if CAPTURE or AGAIN else f'{apps[0]},{apps[1]}'}),
         step('bad', 'run-command', 'Fails but continues', settings={'command': 'cmd /c exit 5'}, continueOnError=True),
         step('end', 'run-command', 'Look around', settings={'command': 'cmd /c "echo %ComputerName% %OSDrive% && dir %SystemDrive%\\Apps && if exist %SystemDrive%\\Windows\\Panther\\unattend.xml exit 7"'})]
+    if WINDOWS: steps[0]['children'] = [s for s in steps[0]['children'] if s['id'] != 'flat']
     if CAPTURE:
         drivers = api('/driver-packages', {'name': 'virtio', 'source': src + 'virtio', 'dpIds': [target]})['id']
         files = api('/packages', {'name': 'Files', 'source': src + 'app', 'dpIds': [target]})['id']
@@ -85,7 +94,7 @@ def prepare(dp):
     col = api('/collections', {'name': 'Rebuild', 'limitingId': limit, 'rules': [{'kind': 'direct', 'deviceId': pc}]})['id']
     api(f'/devices/{pc}/variables', {'items': [{'name': 'Office', 'value': 'Rome', 'hidden': False}, {'name': 'Key', 'value': 'must-not-be-seen', 'hidden': True}]}, 'PUT')
     api('/osd-deployments', {'sequenceId': seq, 'collectionId': col, 'required': True, 'confirmDevices': 1})
-    until('content on the distribution point', lambda: not api(f'/task-sequences/{seq}')['missing'], 180)
+    until('content on the distribution point', lambda: not api(f'/task-sequences/{seq}')['missing'], 1800 if WINDOWS else 180)
     if MEDIA:
         m = api(f'/images/boot/{boot}/media', {})
         with web.open(BASE + '/api/boot-media/' + m['key'], timeout=300) as r, open(W + '/media.iso', 'wb') as f: shutil.copyfileobj(r, f)
@@ -126,7 +135,7 @@ def watch(seconds):
                     api(f'/devices/{runs[0]["deviceId"]}/allow-osd', {}, 'POST')
                     subprocess.run(['socat', '-', f'unix-connect:{os.environ["O_DIR"]}/mon'], input=b'system_reset\n', stdout=subprocess.DEVNULL)
                     continue
-                d = until('device online with inventory', lambda: next((x for x in api('/devices') if x.get('lastSeen') and x.get('agentVersion')), None), 120)
+                d = until('device online with inventory', lambda: next((x for x in api('/devices') if x.get('lastSeen') and x.get('agentVersion') and (x.get('lastInventory') or not WINDOWS)), None), 1800 if WINDOWS else 120)
                 print('DEVICE', json.dumps(d)); print('ALL', len(api('/devices')), 'devices')
                 if AGAIN and not first:
                     first = runs[0]['id']
@@ -137,8 +146,18 @@ def watch(seconds):
                     col = api('/collections', {'name': 'Once more', 'limitingId': limit, 'rules': [{'kind': 'direct', 'deviceId': d['id']}]})['id']
                     api('/osd-deployments', {'sequenceId': api('/task-sequences')[0]['id'], 'collectionId': col, 'required': True, 'confirmDevices': 1, 'start': 'windows', 'anyTime': True})
                     print(f'{time.time() - start:5.0f}s deployed again, from Windows', flush=True); continue
-                print(f'PASS after {time.time() - start:.0f}s'); return 0
+                print(f'PASS after {time.time() - start:.0f}s', flush=True); time.sleep(int(os.environ.get('HOLD', 0))); return 0
         time.sleep(2)
     print('TIMEOUT, or the virtual machine ended', last); return 1
 
+def resume(seconds):
+    login(); start = time.time(); before = (api('/devices') or [{'lastSeen': None}])[0]; last = None
+    while time.time() - start < seconds and os.path.exists(f'/proc/{sys.argv[3]}'):
+        d = api('/devices')[0]; now = (d['status'], d['lastSeen'], d['lastInventory'])
+        if now != last: print(f'{time.time() - start:5.0f}s {now}', flush=True); last = now
+        if d['lastSeen'] != before['lastSeen'] and d['lastInventory']: print('DEVICE', json.dumps(d)); print(f'PASS after {time.time() - start:.0f}s', flush=True); time.sleep(int(os.environ.get('HOLD', 0))); return 0
+        time.sleep(3)
+    print('TIMEOUT, or the virtual machine ended', last); return 1
+
+if sys.argv[1] == 'resume': sys.exit(resume(int(sys.argv[2])))
 sys.exit(prepare(sys.argv[2] if len(sys.argv) > 2 else '') if sys.argv[1] == 'prepare' else watch(int(sys.argv[2])))

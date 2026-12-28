@@ -59,8 +59,7 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
         Directory.CreateDirectory(dir);
         byte[] data;
         lock (_gate) data = JsonSerializer.SerializeToUtf8Bytes(_state, SoftwareJson.Default.SoftwareFile);
-        File.WriteAllBytes(_file + ".tmp", data);
-        File.Move(_file + ".tmp", _file, true);
+        PrivateFiles.Write(_file, data);
     }
 
     void Signal() { try { _signal.Release(); } catch (SemaphoreFullException) { } }

@@ -7,6 +7,7 @@ import { devices } from './devices.mjs'
 import { distribution } from './distribution.mjs'
 import { osd } from './osd.mjs'
 import { hardening, limited } from './hardening.mjs'
+import { access } from './access.mjs'
 
 const { URL: url = 'https://localhost:8643', SETUP_TOKEN, DB = 'localhost;5441;opensite_test;lab-only-password', SHOTS = 'shots', CHANNEL = 'msedge', SITE_HOST = 'localhost', CONTENT } = process.env
 mkdirSync(SHOTS, { recursive: true })
@@ -71,5 +72,6 @@ assert(await ribbon.getByRole('button', { name: 'Add User' }).isDisabled(), 'a r
 if (agent) { await page.getByRole('button', { name: /viewer ▾|Vic.* ▾/ }).click(); await page.getByRole('menuitem', { name: 'Sign out' }).click(); await limited({ page, tree, ribbon, dialog, fill, click, shot, collection: 'Windows 11 with Spooler' }) }
 await page.emulateMedia({ colorScheme: 'dark' }); await shot('dark')
 assert.deepEqual(problems, [])
+await access({ browser, url, password, shots: SHOTS })
 await browser.close()
 console.log(`Console test passed, ${n} screenshots in ${SHOTS}`)

@@ -35,6 +35,7 @@ public static class ProgramUpgrade
             await site.DownloadTo(file.Name, to, ct);
             to.Position = 0;
             if (Convert.ToHexString(await SHA256.HashDataAsync(to, ct)) != file.Hash) throw new InvalidDataException("The downloaded program is not the one that the site signed.");
+            to.Flush(true);
         }
         File.Move(tmp, Program(folder), true);
         PrivateFiles.Write(Signature(folder), JsonSerializer.SerializeToUtf8Bytes(signed, ProtocolJson.Default.SignedPolicy));
@@ -66,7 +67,7 @@ public static class ProgramUpgrade
     public static async Task<string?> Swap(string target, byte[] program, Action stop, Action start, Func<bool> running, TimeSpan trial, Action? extra = null)
     {
         string old = target + ".old", fresh = target + ".new";
-        await File.WriteAllBytesAsync(fresh, program);
+        await using (var f = new FileStream(fresh, FileMode.Create, FileAccess.Write)) { await f.WriteAsync(program); f.Flush(true); } // a power cut must not leave a broken program
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(fresh, (UnixFileMode)0b111_101_101);
         string? problem = null;
         var moved = false;

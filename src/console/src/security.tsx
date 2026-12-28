@@ -3,15 +3,15 @@ import { api } from './api'
 import { Dialog, Field, FormDialog, Select, Step, Text, WizardPages } from './ui'
 
 interface Role { id: number; name: string; description: string }
-const useRoles = () => { const [r, set] = useState<Role[]>([]); useEffect(() => { api('GET', '/roles').then(set).catch(() => {}) }, []); return r }
+export const useRoles = () => { const [r, set] = useState<Role[]>([]); useEffect(() => { api('GET', '/roles').then(set).catch(() => {}) }, []); return r }
 
-function RolePicker({ roles, value, onChange }: { roles: Role[]; value: number[]; onChange: (v: number[]) => void }) {
+export function RolePicker({ roles, value, onChange }: { roles: Role[]; value: number[]; onChange: (v: number[]) => void }) {
   return <fieldset className="pick"><legend>Security roles</legend>{roles.map(r => <label key={r.id}><input type="checkbox" checked={value.includes(r.id)} onChange={e => onChange(e.target.checked ? [...value, r.id] : value.filter(x => x !== r.id))} /><span><strong>{r.name}</strong><small>{r.description}</small></span></label>)}</fieldset>
 }
 
 const useCollections = () => { const [c, set] = useState<any[]>([]); useEffect(() => { api('GET', '/collections').then((r: any[]) => set(r.filter(x => !x.users && !x.unknown))).catch(() => {}) }, []); return c }
 /** Null as value means no limit. */
-function LimitPicker({ value, onChange }: { value: number[] | null; onChange: (v: number[] | null) => void }) {
+export function LimitPicker({ value, onChange }: { value: number[] | null; onChange: (v: number[] | null) => void }) {
   const all = useCollections()
   return <><Select label="May work with" value={value ? 'some' : 'all'} onChange={v => onChange(v === 'some' ? [] : null)} options={[['all', 'The whole site'], ['some', 'Only certain collections']]} />
     {value && <><fieldset className="pick"><legend>Collections</legend>{all.map(c => <label key={c.id}><input type="checkbox" checked={value.includes(c.id)} onChange={e => onChange(e.target.checked ? [...value, c.id] : value.filter(x => x !== c.id))} /><span>{c.name}</span></label>)}</fieldset><p className="hint">The user sees and manages only the computers in these collections, and can deploy existing software to them. Whatever the roles say, a limited user cannot change software, images, servers, settings or other users.</p></>}</>

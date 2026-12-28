@@ -21,6 +21,9 @@ static partial class Native
     [LibraryImport("netapi32.dll", EntryPoint = "DsGetSiteNameW", StringMarshalling = StringMarshalling.Utf16)] public static partial int DsGetSiteName(string? computer, out nint name);
     [LibraryImport("netapi32.dll")] public static partial int NetApiBufferFree(nint p);
     [LibraryImport("netapi32.dll", StringMarshalling = StringMarshalling.Utf16)] public static partial int NetJoinDomain(string? server, string domain, string? ou, string account, string password, uint options);
+    [LibraryImport("netapi32.dll", StringMarshalling = StringMarshalling.Utf16)] public static partial int NetUserDel(string? server, string user);
+    [LibraryImport("userenv.dll", EntryPoint = "DeleteProfileW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)] public static partial bool DeleteProfile(string sid, string? path, string? computer);
     [LibraryImport("netapi32.dll", StringMarshalling = StringMarshalling.Utf16)] public static partial int NetUserModalsGet(string? server, uint level, out nint buffer);
     [LibraryImport("netapi32.dll", StringMarshalling = StringMarshalling.Utf16)] public static partial int NetUserSetInfo(string? server, string user, uint level, in nint info, out uint badField);
     /// <summary>Year, month, day of week, day, hour, minute, second, millisecond, in UTC.</summary>

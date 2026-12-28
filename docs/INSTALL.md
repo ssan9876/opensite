@@ -31,6 +31,7 @@ On Windows the program is `C:\Program Files\OpenSite\opensite-server.exe`, run f
 |---|---|
 | `opensite-server fingerprint` | Certificate fingerprint, to compare when the desktop console first connects |
 | `opensite-server reset-password <user>` | Gives a locked-out administrator a temporary password |
+| `opensite-server reset-console-access` | Allows the console from web browsers and all addresses again |
 | `opensite-server backup <file>`, `check-backup <file>`, `restore <file>` | See [Running a site](ADMIN.md) |
 | `opensite-server uninstall` | Windows only. Settings and database are kept |
 

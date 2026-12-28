@@ -79,7 +79,7 @@ sealed partial class OsdSteps(Func<OsdRunner> runner, Func<SiteClient> connect, 
                 foreach (var k in new[] { "computerName", "owner", "organization", "timeZone", "language", "keyboard" }) R["Setup_" + k] = Get(k);
                 R["Setup_step"] = s.Id;
                 return StepEnd.Done;
-            case StepTypes.Agent: if (FromMemory) { await PrepareSetup(stop); return StepEnd.Repeat; } await FinishSetup(stop); return StepEnd.Done;
+            case StepTypes.Agent: if (FromMemory) { await PrepareSetup(stop); return StepEnd.Repeat; } if (!MiniWindows && FirstRun.Stop(log)) return StepEnd.Repeat; await FinishSetup(stop); return StepEnd.Done;
             case StepTypes.App: return await Install(int.Parse(s.Get("apps")), null, stop);
             case StepTypes.Program: return await Install(null, R.State.Job.Programs.First(p => p.Id == int.Parse(s.Get("program"))), stop);
             case StepTypes.Domain: await Join(Get("domain"), Get("ou"), Get("user"), await Secret(s.Id, "password", stop), stop); return StepEnd.Restart;
@@ -360,7 +360,16 @@ sealed partial class OsdSteps(Func<OsdRunner> runner, Func<SiteClient> connect, 
         var file = AnswerFiles(Drive)[0];
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         // Meets every password rule; nobody ever learns it
-        await File.WriteAllBytesAsync(file, Unattend.Build(new(name, "aA1!" + Convert.ToBase64String(RandomNumberGenerator.GetBytes(24)), key, R["Setup_owner"], R["Setup_organization"], R["Setup_timeZone"], R["Setup_language"], R["Setup_keyboard"], R["ImageArchitecture"] ?? "x64")), stop);
+        await File.WriteAllBytesAsync(file, Unattend.Build(new(name, "aA1!" + Convert.ToBase64String(RandomNumberGenerator.GetBytes(24)), key, R["Setup_owner"], R["Setup_organization"], R["Setup_timeZone"], R["Setup_language"], R["Setup_keyboard"], R["ImageArchitecture"] ?? "x64", await ImageLanguage(stop))), stop);
+    }
+
+    /// <summary>The language that the installed image speaks. It is the only one that Windows Setup can be told to use.</summary>
+    async Task<string?> ImageLanguage(CancellationToken stop)
+    {
+        string? found = null;
+        var code = await Run($"dism.exe /English /Image:{Drive}\\ /Get-Intl", Work, TimeSpan.FromMinutes(30), line => found ??= Unattend.LanguageIn(line), stop);
+        log(found is null ? $"The language of the image could not be read (code {code})." : $"The image is in {found}.");
+        return found;
     }
 
     async Task FinishSetup(CancellationToken stop)
@@ -372,6 +381,8 @@ sealed partial class OsdSteps(Func<OsdRunner> runner, Func<SiteClient> connect, 
             string? password = null;
             if (R["Setup_step"] is { Length: > 0 } step) try { password = await Secret(step, "adminPassword", stop); } catch (SiteException e) when (e.Status == System.Net.HttpStatusCode.NotFound) { }
             Accounts.SetAdministrator(password);
+            FirstRun.CleanUp(log);
+            StartTime.Restore();
             log(password is null ? "The local administrator account was switched off." : "The local administrator password was set.");
         }
         for (var attempt = 1; ; attempt++)
@@ -446,6 +457,68 @@ sealed partial class OsdSteps(Func<OsdRunner> runner, Func<SiteClient> connect, 
     }
 }
 
+/// <summary>
+/// Windows 11 creates an account "defaultuser0" and signs it in to go through the first-run pages, even if the answers hide all of them, and also if they
+/// create another account. That can end at the page "Why did my PC restart?" instead of the sign-in screen, so the agent ends it.
+/// </summary>
+static class FirstRun
+{
+    const string Oobe = @"SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE", Winlogon = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
+
+    /// <summary>The temporary account, if it exists and is the one that Windows made a note of.</summary>
+    static (string Name, string Sid)? Temporary()
+    {
+        using var k = Registry.LocalMachine.OpenSubKey(Oobe);
+        if (k?.GetValue("DefaultAccountSAMName") is not string { Length: > 0 } name || k.GetValue("DefaultAccountSID") is not string { Length: > 0 } sid) return null;
+        try { return new NTAccount(Environment.MachineName, name).Translate(typeof(SecurityIdentifier)).Value == sid ? (name, sid) : null; }
+        catch (IdentityNotMappedException) { return null; }
+    }
+
+    /// <summary>Turns off the automatic sign-in of the temporary account. True if the computer must restart to end its session.</summary>
+    public static bool Stop(Action<string> log)
+    {
+        if (Temporary() is not { } t) return false;
+        using var k = Registry.LocalMachine.OpenSubKey(Winlogon, true) ?? throw new StepException("The sign-in settings of Windows could not be opened.");
+        if (k.GetValue("AutoAdminLogon")?.ToString() != "1" || !t.Name.Equals(k.GetValue("DefaultUserName") as string, StringComparison.OrdinalIgnoreCase)) return false;
+        k.SetValue("AutoAdminLogon", "0");
+        foreach (var name in new[] { "SystemAutoLogon", "DefaultUserName", "DefaultPassword", "AutoLogonSID", "AutoLogonCount", "LastUsedUsername" }) k.DeleteValue(name, false);
+        using (var o = Registry.LocalMachine.OpenSubKey(Oobe, true)) o?.DeleteValue("LaunchUserOOBE", false);
+        log("The first-run pages of Windows were ended. The computer restarts.");
+        return true;
+    }
+
+    public static void CleanUp(Action<string> log)
+    {
+        if (Temporary() is not { } t) return;
+        if (!Native.DeleteProfile(t.Sid, null, null)) log($"The folder of the temporary account {t.Name} could not be deleted: {new System.ComponentModel.Win32Exception().Message}");
+        Accounts.Delete(t.Name);
+        using (var o = Registry.LocalMachine.OpenSubKey(Oobe, true)) foreach (var name in new[] { "DefaultAccountAction", "DefaultAccountSAMName", "DefaultAccountSID" }) o?.DeleteValue(name, false);
+        log($"The temporary account {t.Name} was deleted.");
+    }
+}
+
+/// <summary>
+/// Windows gives a service 30 to 45 seconds to start and does not try again. The first start of a new Windows can take longer, and without the agent
+/// nothing goes on. So there is more time until the installation is finished. A value that is there already stays.
+/// </summary>
+static class StartTime
+{
+    const string Control = @"SYSTEM\CurrentControlSet\Control", Name = "ServicesPipeTimeout";
+    const int Longer = 180_000;
+
+    public static void Extend()
+    {
+        using var k = Registry.LocalMachine.OpenSubKey(Control, true);
+        if (k is not null && k.GetValue(Name) is null) k.SetValue(Name, Longer, RegistryValueKind.DWord);
+    }
+
+    public static void Restore()
+    {
+        using var k = Registry.LocalMachine.OpenSubKey(Control, true);
+        if (k?.GetValue(Name) is Longer) k.DeleteValue(Name, false);
+    }
+}
+
 static class Accounts
 {
     /// <summary>The built-in account has another name in some languages and can be renamed, but its ID always ends in 500.</summary>
@@ -458,6 +531,12 @@ static class Accounts
             return new SecurityIdentifier(WellKnownSidType.AccountAdministratorSid, machine).Translate(typeof(NTAccount)).Value.Split('\\')[^1];
         }
         finally { Native.NetApiBufferFree(p); }
+    }
+
+    public static void Delete(string name)
+    {
+        const int unknown = 2221;
+        if (Native.NetUserDel(null, name) is var code and not 0 and not unknown) throw new StepException($"The temporary account {name} could not be deleted (code {code}).");
     }
 
     public static void SetAdministrator(string? password)

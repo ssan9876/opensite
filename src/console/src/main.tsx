@@ -18,8 +18,8 @@ function App() {
   }, [])
   useEffect(() => { setSignedOutHandler(() => setMe(null)); start() }, [start])
   const signOut = async () => { try { await api('POST', '/logout') } catch { /* the session has already ended */ } setMe(null) }
-  if (error) return <div className="center"><div className="card signin"><header><h1>OpenSite Console</h1></header><p className="banner error" role="alert">{error}</p><footer><button className="primary" onClick={start}>Try again</button></footer></div></div>
-  if (!ready || !state) return <div className="center" role="status">Connecting…</div>
+  if (error) return <div className="center"><div className="card notice"><header><img src="/icon.svg" alt="" width="28" height="28" /><h1>OpenSite Console</h1></header><p className="banner error" role="alert">{error}</p><footer><button className="primary" onClick={start}>Try again</button></footer></div></div>
+  if (!ready || !state) return <div className="center splash" role="status"><div><img src="/icon.svg" alt="" width="56" height="56" /><p>Connecting…</p></div></div>
   if (!state.configured) return <SetupWizard version={state.version} onDone={start} />
   if (!me) return <SignIn onSignedIn={m => { setMe(m); fetchSite().then(setSite).catch(() => {}) }} />
   if (me.mustChangePassword) return <div className="center"><ChangePassword forced onClose={() => { if (me.mustChangePassword) api('GET', '/me').then(m => m.mustChangePassword ? signOut() : setMe(m)).catch(() => setMe(null)) }} onChanged={() => {}} /></div>

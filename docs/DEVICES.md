@@ -33,6 +33,13 @@ and so does taking computers out of a protected collection. Computers can still 
 Discovery adds computers, including those without an agent, and users. To let someone sign in to the console, turn on console sign-in
 for the domain, then add them under **Administrative Users**. They sign in as `DOMAIN\user` or `user@domain`.
 
+To give access to a whole group, use **Security > Administrative Groups > Add Group**. Its members, and members of security groups inside it, can then sign in.
+
+- Someone who leaves the group is signed out within about 15 minutes, if the domain controller can be reached. Changes to the group's roles count at once.
+- In several groups with the same limit, the roles add up. If the limits differ, only what *all* of those groups allow is given.
+- Someone who is also listed under **Administrative Users** has only the access given there. To keep one member out, add them there and disable them.
+- A user's primary group (normally Domain Users) does not count, because Active Directory does not list its members.
+
 Connections are always encrypted, so the domain controller needs a certificate. Without a certificate authority you can make one
 on the domain controller, in PowerShell as administrator. LDAPS picks it up by itself, sometimes only after a restart:
 

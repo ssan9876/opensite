@@ -1,7 +1,7 @@
 # SCCM-style endpoint management platform: build plan
 
 Working name: **OpenSite** (placeholder; rename any time before Phase 1).
-Status, 2026-12-26: Phases 1 to 7 built; see the status sections below. **Installing a real Windows image is still to be tested**, which also leaves Phases 0, 5, 6 and 7 not fully proven.
+Status, 2026-12-27: Phases 1 to 7 built; see the status sections below. A real Windows 11 was installed in the emulated lab. **Real hardware is still to be tested**, and so is capturing a real Windows.
 
 ## 1. What we are building
 
@@ -188,7 +188,7 @@ Still open from Phase 2:
 - Moved to Phases 4 and 5: maintenance windows and collection variables, where deployments first use them.
 - Moved to Phase 7: collection scoping of security roles, and user collections.
 - Moved to Phase 7: OIDC sign-in, and automatic agent upgrades. Running the install command again upgrades an agent.
-- Not built: security roles for AD groups (only single users), selecting several devices at once in the console.
+- Security roles for AD groups followed in 0.8.0. Not built: selecting several devices at once in the console.
 
 ### Phase 3 status (2026-12-25)
 
@@ -276,7 +276,7 @@ distribution point service. The review did not cover the desktop app, the parser
 
 Still open:
 - The progress window in the installed Windows, and everything that needs a real Windows image.
-- Running software as the signed-in user; sign-in through OIDC; security roles for AD groups.
+- Running software as the signed-in user; sign-in through OIDC.
 - Before publishing: a name, a licence, and the points under "What publishing publicly adds".
 
 ### Software updates later
@@ -337,3 +337,19 @@ Settled 2026-12-24:
 
 Still open, needed before the first public release: **project licence** (suggested: Apache-2.0,
 permissive with a patent grant) and **final name**.
+
+### Added after Phase 7 (0.8.0)
+
+Built: only approved desktop consoles may sign in (each has its own key), allowed addresses for the console, security roles for Active Directory groups with nested membership, and a new look for the web console and the Windows app.
+Tested with a Samba domain, not yet with a Microsoft domain controller.
+
+**First real Windows installed** (Windows 11 Enterprise evaluation, x64, emulated, Secure Boot on). It found these faults, now fixed:
+- Windows asked for region and keyboard when the answers left them out.
+- A power cut right after the installation could leave the agent's settings empty. They are now written through to the disk.
+- Windows creates "defaultuser0" and shows first-run pages even if the answers hide them all. Creating an account, `SkipUserOOBE` and an automatic sign-in in the
+  answers did not stop that, so the agent ends it, restarts once and deletes the account.
+- The agent service missed the 45 seconds that Windows gives a service to start, and the installation stopped. It gets 3 minutes until the installation is finished.
+
+How far this is proven: a complete installation from PXE took 2 hours 25 minutes before the last two fixes. With them, only the part from the first start of the new
+Windows was run again, from a saved disk. A complete run with the final version, real hardware, joining a domain and signing in to the new Windows are still open.
+If the agent does not start at all during the first start, nothing recovers the installation.

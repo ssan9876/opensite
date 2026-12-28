@@ -35,8 +35,7 @@ sealed class AgentState
     public void Save()
     {
         Directory.CreateDirectory(Dir);
-        System.IO.File.WriteAllBytes(PathName + ".tmp", JsonSerializer.SerializeToUtf8Bytes(File, AgentJson.Default.StateFile));
-        System.IO.File.Move(PathName + ".tmp", PathName, true);
+        PrivateFiles.Write(PathName, JsonSerializer.SerializeToUtf8Bytes(File, AgentJson.Default.StateFile)); // without this file the computer is no longer managed, so it must survive a power cut
     }
 
     ECDsaCng Key() => new(CngKey.Open(File.KeyName, CngProvider.MicrosoftSoftwareKeyStorageProvider, Scope));

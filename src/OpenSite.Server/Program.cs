@@ -44,6 +44,14 @@ try
             Console.WriteLine($"Temporary password: {temporary}");
             return 0;
         }
+        case "reset-console-access":
+        {
+            await using var data = new Database(new DataDirectory());
+            await using var db = await data.Open();
+            await db.ExecuteAsync("update site set approved_consoles_only = false, console_networks = '{}'; insert into audit_log (user_name, action, object_type) values ('command line', 'Reset console access', 'Site')");
+            Console.WriteLine("The console can be used from web browsers and from any address again.");
+            return 0;
+        }
         case "fingerprint":
         {
             var print = new Pki(new DataDirectory()).ServerCertificate.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256);
@@ -79,7 +87,7 @@ try
         }
         case "version": Console.WriteLine(Info.Version); return 0;
         default:
-            Console.Error.WriteLine("Commands: run, setup --answer-file <file>, reset-password <user>, fingerprint, backup <file>, check-backup <file>, restore <file>, version" + (OperatingSystem.IsWindows() ? ", install [--quiet], uninstall" : ""));
+            Console.Error.WriteLine("Commands: run, setup --answer-file <file>, reset-password <user>, reset-console-access, fingerprint, backup <file>, check-backup <file>, restore <file>, version" + (OperatingSystem.IsWindows() ? ", install [--quiet], uninstall" : ""));
             return 2;
     }
 }
@@ -154,6 +162,11 @@ public static class ServerApp
             var db = c.RequestServices.GetRequiredService<Database>();
             var setup = c.Request.Path.StartsWithSegments("/api/setup");
             if (!setup && !db.IsConfigured) { await Deny(c, 409, "This server has not been set up yet."); return; }
+            if (db.IsConfigured)
+            {
+                await using var link = await db.Open(c.RequestAborted);
+                if (!await ConsoleAccess.AddressAllowed(link, c.Connection.RemoteIpAddress)) { await Deny(c, 403, "The console may not be used from this address."); return; }
+            }
             if (ep is null || ep.Metadata.GetMetadata<AnonymousApi>() is not null) { await next(); return; }
             if (await Auth.Load(c, db) is not { } user) { await Deny(c, 401, "Sign in to continue."); return; }
             c.Items["user"] = user;

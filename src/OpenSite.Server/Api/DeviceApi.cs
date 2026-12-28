@@ -253,7 +253,7 @@ public static class DeviceApi
             if (users.Count > 0) return Auth.Problem(400, limited ? "Other collections depend on this one." : $"Other collections depend on this one: {string.Join(", ", users)}.");
             var deployed = await db.ExecuteScalarAsync<int>("select count(*)::int from deployment where collection_id = @id", new { id });
             if (deployed > 0) return Auth.Problem(409, "Software is deployed to this collection. Delete its deployments first.");
-            var limits = (await db.QueryAsync<string>("select u.user_name from admin_user_scope s join admin_user u on u.id = s.user_id where s.collection_id = @id order by 1", new { id })).ToList();
+            var limits = (await db.QueryAsync<string>("select u.user_name from admin_user_scope s join admin_user u on u.id = s.user_id where s.collection_id = @id union select g.name from admin_group_scope s join admin_group g on g.id = s.group_id where s.collection_id = @id order by 1", new { id })).ToList();
             if (limits.Count > 0) return Auth.Problem(409, limited ? "This collection limits what other administrative users can do." : $"This collection limits what these administrative users can do: {string.Join(", ", limits)}. Change that first.");
             await db.ExecuteAsync("delete from collection where id = @id", new { id });
             await c.Audit(db, "Delete collection", "Collection", old.Name);

@@ -72,16 +72,32 @@ public static class DirectoryApi
             return await sync.Sync(id) is { } bad ? Auth.Problem(400, bad) : Results.NoContent();
         }).Needs(Permissions.SiteManage);
 
+        // For choosing groups; read from the domain at that moment
+        api.MapGet("/directories/{id:int}/groups", async (int id, string? find, Database data, Pki pki, HttpContext c) =>
+        {
+            await using var db = await data.Open();
+            if (await db.QuerySingleOrDefaultAsync<(string BaseDn, string Netbios)?>("select base_dn, netbios_name from directory where id = @id", new { id }) is not { } d) return Auth.Problem(404, "The domain no longer exists.");
+            if (find is not { Length: >= 2 and <= 100 }) return Auth.Problem(400, "Enter at least two characters of the group's name.");
+            try
+            {
+                using var link = await DirectoryLink.Open((await DirectorySync.Settings(db, pki, id))!, ct: c.RequestAborted);
+                return Results.Ok(await GroupAccess.Find(link, d.BaseDn, d.Netbios, find, c.RequestAborted));
+            }
+            catch (Exception e) when (e is DirectoryException or UntrustedCertificateException) { return Auth.Problem(400, e.Message); }
+            catch (Novell.Directory.Ldap.LdapException e) { return Auth.Problem(400, "The domain controller answered: " + e.Message); }
+        }).Needs(Permissions.SecurityManage);
+
         api.MapDelete("/directories/{id:int}", async (int id, HttpContext c, Database data, CollectionEvaluator collections) =>
         {
             await using var db = await data.Open();
-            if (await db.ExecuteScalarAsync<bool>("select exists (select 1 from admin_user where directory_id = @id)", new { id })) return Auth.Problem(400, "Administrative users from this domain still exist. Delete them first.");
+            if (await db.ExecuteScalarAsync<bool>("select exists (select 1 from admin_user where directory_id = @id and not from_group) or exists (select 1 from admin_group where directory_id = @id)", new { id })) return Auth.Problem(400, "Administrative users or groups from this domain still exist. Delete them first.");
             await using var tx = await db.BeginTransactionAsync();
             if (await db.ExecuteScalarAsync<string?>("select dns_name from directory where id = @id for update", new { id }, tx) is not { } name) return Auth.Problem(404, "The domain no longer exists.");
             await db.ExecuteAsync("""
                 delete from device where directory_id = @id and key_hash is null;
                 delete from device_inventory i using device d where d.id = i.device_id and i.class in ('directory', 'directoryGroup') and d.directory_id = @id;
                 update device set directory_id = null, ad_guid = null where directory_id = @id;
+                delete from admin_user where directory_id = @id and from_group;
                 delete from directory where id = @id;
                 """, new { id }, tx);
             await c.Audit(db, "Disconnect directory", "Active Directory", name, tx: tx);

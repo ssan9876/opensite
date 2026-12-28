@@ -1,19 +1,23 @@
 import { useEffect, useState } from 'react'
 import { api, Me } from './api'
+import { inApp, proof } from './desktop'
 import { FormDialog, Text } from './ui'
 
+export const Wordmark = () => <span className="wordmark"><b>Open</b>Site</span>
+
 export function SignIn({ onSignedIn }: { onSignedIn: (me: Me) => void }) {
-  const [u, setU] = useState(''), [p, setP] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false), [site, setSite] = useState<any>(null)
-  useEffect(() => { api('GET', '/ping').then(setSite).catch(e => setError(e.message)) }, [])
-  const go = async () => { setBusy(true); setError(''); try { onSignedIn(await api<Me>('POST', '/login', { userName: u, password: p })) } catch (e: any) { setError(e.message); setP('') } finally { setBusy(false) } }
+  const [u, setU] = useState(''), [p, setP] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false), [site, setSite] = useState<any>(null), [refused, setRefused] = useState(false)
+  useEffect(() => { api('GET', '/ping').then(setSite).catch(e => setError(e.message)); if (!inApp()) api('GET', '/console/challenge').then(r => setRefused(r.approvedOnly)).catch(() => {}) }, [])
+  const go = async () => { setBusy(true); setError(''); try { onSignedIn(await api<Me>('POST', '/login', { userName: u, password: p, console: await proof() })) } catch (e: any) { setError(e.message); setP('') } finally { setBusy(false) } }
   return (
-    <div className="center"><form className="card signin" onSubmit={e => { e.preventDefault(); go() }}>
-      <header><img src="/icon.svg" alt="" width="28" height="28" /><h1>OpenSite Console</h1></header>
-      <p>{site ? `${site.siteCode} - ${site.siteName}` : '\u00a0'}</p>
+    <div className="welcome"><aside><div className="brand"><img src="/icon.svg" alt="" width="44" height="44" /><Wordmark /></div><p>Install, manage and update your Windows computers from one place.</p><small>{site ? `Version ${site.version}` : '\u00a0'}</small></aside>
+    {refused ? <section className="signin"><h1>Use the desktop app</h1><p>Web browsers cannot sign in to {site?.siteName ?? 'this site'}. Open <strong>OpenSite Console</strong> on your computer instead.</p></section> : <form className="signin" onSubmit={e => { e.preventDefault(); go() }}>
+      <h1>Sign in</h1>
+      <p>{site ? <><span className="code">{site.siteCode}</span> {site.siteName}</> : '\u00a0'}</p>
       <Text label="User name" value={u} onChange={setU} autoFocus autoComplete="username" /><Text label="Password" type="password" value={p} onChange={setP} autoComplete="current-password" />
       {error && <p className="banner error" role="alert">{error}</p>}
       <footer><button className="primary" disabled={busy || !u || !p}>{busy ? 'Signing in…' : 'Sign in'}</button></footer>
-    </form></div>
+    </form>}</div>
   )
 }
 

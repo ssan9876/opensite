@@ -48,6 +48,7 @@ public static class PrivateFiles
         return Good(acl.GetOwner(typeof(SecurityIdentifier))) && acl.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().All(r => r.AccessControlType == AccessControlType.Deny || Good(r.IdentityReference) || (r.FileSystemRights & ~reading) == 0);
     }
 
+    /// <summary>After a power cut the file has either the old or the new content.</summary>
     public static void Write(string path, byte[] data)
     {
         var tmp = path + ".tmp";

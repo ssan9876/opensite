@@ -107,7 +107,7 @@ public sealed class DirectoryLink : IDisposable
     public static string[] All(LdapEntry e, string name) => e.GetAttributeSet().TryGetAttribute(name, out var a) ? a.StringValueArray : [];
     public static Guid Guid(LdapEntry e) => new(e.GetAttributeSet().GetAttribute("objectGUID").ByteValue);
     public static bool Enabled(LdapEntry e) => long.TryParse(Get(e, "userAccountControl"), out var f) && (f & 2) == 0;
-    static string Escape(string s) => string.Concat(s.Select(c => c is '*' or '(' or ')' or '\\' or '\0' ? $"\\{(int)c:x2}" : c.ToString()));
+    internal static string Escape(string s) => string.Concat(s.Select(c => c is '*' or '(' or ')' or '\\' or '\0' ? $"\\{(int)c:x2}" : c.ToString()));
 
     /// <summary>Splits on commas that are not escaped.</summary>
     public static List<string> SplitDn(string dn)
@@ -147,6 +147,9 @@ public sealed class DirectorySync(Database data, Pki pki, CollectionEvaluator co
                     await using (var db = await data.Open(stop))
                         due = (await db.QueryAsync<int>("select id from directory where (find_computers or find_users or sign_in) and (last_attempt is null or last_attempt < now() - make_interval(mins => sync_minutes))")).ToArray();
                     foreach (var id in due) await Sync(id, stop);
+                    await using (var db = await data.Open(stop))
+                        try { await GroupAccess.Recheck(db, pki, 15, stop); }
+                        catch (Exception e) when (e is DirectoryException or UntrustedCertificateException or LdapException) { log.LogWarning(e, "Group membership could not be checked; will retry"); }
                 }
             }
             catch (Exception e) when (!stop.IsCancellationRequested) { log.LogError(e, "Directory schedule failed; will retry"); }
@@ -167,14 +170,18 @@ public sealed class DirectorySync(Database data, Pki pki, CollectionEvaluator co
         try
         {
             await db.ExecuteAsync("update directory set last_attempt = now() where id = @id", new { id });
-            var d = await db.QuerySingleAsync<(string Dns, string BaseDn, bool Computers, bool Users)>("select dns_name, base_dn, find_computers, find_users from directory where id = @id", new { id });
+            var d = await db.QuerySingleAsync<(string Dns, string Netbios, string BaseDn, bool Computers, bool Users)>("select dns_name, netbios_name, base_dn, find_computers, find_users from directory where id = @id", new { id });
             name = d.Dns;
             using var link = await DirectoryLink.Open((await Settings(db, pki, id))!, ct: ct);
             var computers = new List<LdapEntry>();
             var users = new List<LdapEntry>();
             if (d.Computers) await foreach (var e in link.Search(d.BaseDn, "(objectCategory=computer)", ["objectGUID", "sAMAccountName", "description", "operatingSystem", "userAccountControl", "lastLogonTimestamp", "memberOf"], ct)) computers.Add(e);
             await foreach (var e in link.Search(d.BaseDn, "(&(objectCategory=person)(objectClass=user))", ["objectGUID", "sAMAccountName", "displayName", "mail", "department", "title", "userAccountControl", "memberOf"], ct)) users.Add(e);
+            var groups = new List<(int Id, string Name)>();
+            foreach (var g in (await db.QueryAsync<(int Id, Guid Guid)>("select id, ad_guid from admin_group where directory_id = @id", new { id })).ToList())
+                if (await GroupAccess.NameOf(link, d.BaseDn, d.Netbios, g.Guid, ct) is { } now) groups.Add((g.Id, now));
             await using var tx = await db.BeginTransactionAsync(ct);
+            foreach (var g in groups) await db.ExecuteAsync("update admin_group set name = @Name where id = @Id", new { g.Id, g.Name }, tx);
             await db.ExecuteAsync($"select pg_advisory_xact_lock({Lock})", transaction: tx);
             await SaveComputers(db, tx, id, d.Dns, computers);
             await SaveUsers(db, tx, id, d.Users ? users : []);

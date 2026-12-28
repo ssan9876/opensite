@@ -2,8 +2,8 @@
 
 A computer starts Windows PE from the network, from a USB stick or from its installed Windows. A **task sequence** then erases its disk and installs Windows, drivers, the agent and applications. Another one can capture a finished computer as a new image.
 
-> **Status:** tested from PXE to managed device in an emulated lab, with Secure Boot on, using a small stand-in instead of a real Windows image.
-> A real Windows image, joining a domain and real hardware are **not tested yet**. Try it on a computer that you can afford to erase.
+> **Status:** Windows 11 Enterprise (evaluation) was installed in an emulated lab with Secure Boot on, from PXE to the sign-in screen with the agent and applications.
+> Joining a domain, capturing a real Windows and real hardware are **not tested yet**. Try it on a computer that you can afford to erase.
 
 ## What you need
 
@@ -89,6 +89,9 @@ Starting from the network has no protection by its nature: another machine on th
 - **It keeps starting from the USB stick:** the engine tells the firmware to start from the disk after the installation, so the stick can normally stay in. Some firmware ignores this, and the log may say that it did not work. Then remove the stick, or put the disk first in the firmware's boot order.
 - **Sysprep fails while capturing:** the log names the reason. Usually it is an app from the Store that was installed or updated for one user only.
 - **The task sequence fails:** the message stays on the screen for 5 minutes. The log is in the console; on an installed computer also in `C:\Program Files\OpenSite Agent\osd.log`.
+- **The new Windows stops at "Why did my PC restart?" or a black screen:** the agent did not start during the first start of Windows, so nothing ended the first-run pages.
+  It has 3 minutes for that. Restarting may not help; install the computer again, and look for "OpenSite Agent" in the System event log if it happens again.
+- **An account "defaultuser0" exists for a short time:** Windows makes it for its first-run pages. The agent ends them, restarts once and deletes the account.
 - **Allow a command prompt after a failure** in Deployment Settings helps while testing.
 
 Not built: a progress window in the installed Windows (Monitoring shows the progress), steps for BitLocker and network settings, and WMI conditions.

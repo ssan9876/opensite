@@ -2,7 +2,7 @@ import { ReactNode, useCallback, useEffect, useState } from 'react'
 import { api, can, Me } from './api'
 import { ListView } from './ListView'
 import { Action, Node, trail, visible, workspaces } from './nodes'
-import { ChangePassword } from './SignIn'
+import { ChangePassword, Wordmark } from './SignIn'
 import { ContextMenu, Icon, MenuItem } from './ui'
 
 const stored = (k: string, d: number) => Number(localStorage.getItem(k)) || d
@@ -46,6 +46,7 @@ function Details({ node, row }: { node: Node; row: any }) {
   </>
 }
 
+const initials = (n: string) => { const w = n.split('\\').pop()!.split(/[\s._-]+/).filter(Boolean); return ((w[0]?.[0] ?? '?') + (w.length > 1 ? w[w.length - 1][0] : '')).toUpperCase() }
 const wait = (label: string) => <p className="empty" role="status">{label}</p>
 
 export function Shell({ me, site, signOut, reloadSite }: { me: Me; site: any; signOut: () => void; reloadSite: () => void }) {
@@ -81,8 +82,8 @@ export function Shell({ me, site, signOut, reloadSite }: { me: Me; site: any; si
   const rowMenu = (): MenuItem[] => [...actions.filter(a => a.onRow).map(a => ({ label: a.label, icon: a.icon, disabled: reason(a), run: () => run(a) })), { label: 'Refresh', icon: 'refresh', run: load }]
   return (
     <div className="shell" style={{ gridTemplateColumns: `${navW}px 5px 1fr` }}>
-      <header className="top"><img src="/icon.svg" alt="" width="18" height="18" /><strong>OpenSite Console</strong><span>{site ? `${site.siteCode} - ${site.siteName}` : ''}</span>
-        <button type="button" className="account" aria-haspopup="menu" onClick={e => { const b = e.currentTarget.getBoundingClientRect(); setMenu({ x: b.right - 190, y: b.bottom, items: [{ label: 'Change password', icon: 'key', run: password }, { label: 'Sign out', icon: 'users', run: signOut }] }) }}><Icon name="users" />{me.displayName} ▾</button></header>
+      <header className="top"><img src="/icon.svg" alt="" width="26" height="26" /><Wordmark />{site && <span className="site"><span className="code">{site.siteCode}</span>{site.siteName}</span>}
+        <button type="button" className="account" aria-haspopup="menu" onClick={e => { const b = e.currentTarget.getBoundingClientRect(); setMenu({ x: b.right - 190, y: b.bottom, items: [{ label: 'Change password', icon: 'key', run: password }, { label: 'Sign out', icon: 'users', run: signOut }] }) }}><span className="avatar" aria-hidden="true">{initials(me.displayName)}</span>{me.displayName} ▾</button></header>
       <div className="ribbon" role="toolbar" aria-label="Actions">
         {groups.map(g => <div className="group" key={g}><div>{actions.filter(a => a.group === g).map(a => { const r = reason(a); return <button key={a.label} type="button" disabled={!!r} title={r || a.label} onClick={() => run(a)}><Icon name={a.icon} size={26} />{a.label}</button> })}</div><span>{g}</span></div>)}
         <div className="group"><div><button type="button" disabled={!node.load} title="Refresh (F5)" onClick={load}><Icon name="refresh" size={26} />Refresh</button></div><span>View</span></div>
@@ -97,7 +98,7 @@ export function Shell({ me, site, signOut, reloadSite }: { me: Me; site: any; si
             : <ListView key={at} label={node.label} columns={node.columns!} rows={rows} selected={sel} onSelect={setSel} onOpen={main && (() => run(main))} onMenu={(x, y) => setMenu({ x, y, items: rowMenu() })} empty="There are no items to show." />}
           <div className="split h" aria-label="Resize details" {...detSplit} />
           <section className="detail" aria-label="Details">{sel ? <Details node={node} row={sel} /> : wait('Select an item to see its details.')}</section>
-        </> : <div className="overview"><h1>{node.label}</h1><ul>{node.children!.filter(n => visible(n, me)).map(n => <li key={n.id}><button type="button" onClick={() => { setOpen(o => new Set(o).add(n.id)); go(n.id) }}><Icon name={n.icon} size={26} /><span><strong>{n.label}</strong></span></button></li>)}</ul></div>}
+        </> : <div className="overview"><h1><Icon name={node.icon} size={26} />{node.label}</h1><ul>{node.children!.filter(n => visible(n, me)).map(n => <li key={n.id}><button type="button" onClick={() => { setOpen(o => new Set(o).add(n.id)); go(n.id) }}><Icon name={n.icon} size={26} /><span><strong>{n.label}</strong>{n.children && <small>{n.children.filter(x => visible(x, me)).map(x => x.label).join(', ')}</small>}</span></button></li>)}</ul></div>}
       </main>
       <footer className="status"><span>{error ? 'Not connected' : 'Ready'}</span><span>{me.roles.join(', ')}{me.limits && `, limited to ${me.limits.join(', ')}`}</span><span>Version {site?.version}</span></footer>
       {menu && <ContextMenu {...menu} onClose={() => setMenu(null)} />}

@@ -92,8 +92,75 @@ public sealed class DirectoryTests(SiteFixture site) : IClassFixture<SiteFixture
 
         Assert.Equal(HttpStatusCode.BadRequest, (await admin.DeleteAsync($"/api/directories/{id}")).StatusCode);
         await Json(await admin.DeleteAsync($"/api/admin-users/{user}"));
+        await Groups(admin, id, role);
         await Json(await admin.DeleteAsync($"/api/directories/{id}"));
         Assert.Empty(await Get("users"));
         Assert.Equal(2, (await Get("devices")).Count); // devices with an agent stay
+    }
+
+    /// <summary>bob is in "Console Night", which is in "Console Admins". Only the outer group gets access.</summary>
+    async Task Groups(HttpClient admin, int domain, int fullRole)
+    {
+        async Task<List<JsonElement>> Get(string path) => (await admin.GetFromJsonAsync<JsonElement>("/api/" + path)).EnumerateArray().ToList();
+        Task<HttpResponseMessage> Login(string name, string password = Password) => site.Client().PostAsJsonAsync("/api/login", new { userName = name, password });
+        string S(JsonElement e, string p) => e.GetProperty(p).ToString();
+        Samba("group", "add", "Console Admins"); Samba("group", "add", "Console Night");
+        try
+        {
+            Samba("group", "addmembers", "Console Admins", "Console Night"); Samba("group", "addmembers", "Console Night", "bob");
+            Assert.Equal(HttpStatusCode.Unauthorized, (await Login(@"LABTEST\bob")).StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, (await admin.GetAsync($"/api/directories/{domain}/groups?find=c")).StatusCode);
+            Assert.Empty(await Get($"directories/{domain}/groups?find=*)(cn"));
+            var groups = await Get($"directories/{domain}/groups?find=console");
+            Assert.Equal([@"LABTEST\Console Admins", @"LABTEST\Console Night"], groups.Select(g => S(g, "name")));
+            Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsJsonAsync("/api/admin-groups", new { directoryId = domain, guid = Guid.NewGuid(), roleIds = new[] { fullRole } })).StatusCode);
+            var body = new { directoryId = domain, guid = groups[0].GetProperty("guid").GetGuid(), roleIds = new[] { fullRole } };
+            var group = (await Json(await admin.PostAsJsonAsync("/api/admin-groups", body))).GetProperty("id").GetInt32();
+            Assert.Equal(HttpStatusCode.Conflict, (await admin.PostAsJsonAsync("/api/admin-groups", body)).StatusCode);
+
+            foreach (var no in new[] { @"LABTEST\alice", @"LABTEST\*", @"LABTEST\", @"OTHER\bob" }) Assert.Equal(HttpStatusCode.Unauthorized, (await Login(no)).StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await Login(@"LABTEST\bob", "wrong")).StatusCode);
+            using var bob = await site.SignIn("bob@lab.test", Password);
+            var me = await bob.GetFromJsonAsync<JsonElement>("/api/me");
+            Assert.Equal((@"[""*""]", @"[""LABTEST\\Console Admins""]"), (S(me, "permissions"), S(me, "roles")));
+            var row = (await Get("admin-users")).Single(u => S(u, "userName") == @"LABTEST\bob");
+            Assert.Equal("Active Directory group", S(row, "source"));
+            Assert.Equal(HttpStatusCode.BadRequest, (await admin.PutAsJsonAsync($"/api/admin-users/{S(row, "id")}", new { enabled = true, roleIds = new[] { fullRole } })).StatusCode);
+
+            // Changing the group's access counts at once, for people who are signed in as well
+            var reader = (await Get("roles")).Single(r => S(r, "name") == "Read-only Analyst").GetProperty("id").GetInt32();
+            await Json(await admin.PutAsJsonAsync($"/api/admin-groups/{group}", new { roleIds = new[] { reader } }));
+            Assert.Equal(HttpStatusCode.Forbidden, (await bob.PostAsJsonAsync("/api/roles", new { name = "x", permissions = new[] { "site.read" } })).StatusCode);
+
+            // Leaving the group ends the session at the next check
+            await using var db = await site.Sql();
+            var pki = new Pki(site.Data);
+            await GroupAccess.Recheck(db, pki, 0);
+            Assert.Equal(HttpStatusCode.OK, (await bob.GetAsync("/api/me")).StatusCode);
+            Samba("group", "removemembers", "Console Night", "bob");
+            Assert.Equal(HttpStatusCode.Unauthorized, (await Login(@"LABTEST\bob")).StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await bob.GetAsync("/api/me")).StatusCode);
+            Samba("group", "addmembers", "Console Night", "bob");
+            using var again = await site.SignIn(@"LABTEST\bob", Password);
+            Samba("group", "removemembers", "Console Night", "bob");
+            await GroupAccess.Recheck(db, pki, 0);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await again.GetAsync("/api/me")).StatusCode);
+
+            // An entry of one's own replaces the group's access, also to keep someone out
+            Samba("group", "addmembers", "Console Night", "bob");
+            (await site.SignIn(@"LABTEST\bob", Password)).Dispose();
+            var person = (await Get("users")).Single(u => S(u, "userName") == @"LABTEST\bob").GetProperty("id").GetInt32();
+            var own = (await Json(await admin.PostAsJsonAsync("/api/admin-users", new { directoryUserId = person, enabled = true, roleIds = new[] { reader } }))).GetProperty("id").GetInt32();
+            await Json(await admin.PutAsJsonAsync($"/api/admin-users/{own}", new { enabled = false, roleIds = new[] { reader } }));
+            Assert.Equal(HttpStatusCode.Unauthorized, (await Login(@"LABTEST\bob")).StatusCode);
+            await Json(await admin.DeleteAsync($"/api/admin-users/{own}"));
+
+            using var last = await site.SignIn(@"LABTEST\bob", Password);
+            Assert.Equal(HttpStatusCode.BadRequest, (await admin.DeleteAsync($"/api/directories/{domain}")).StatusCode);
+            await Json(await admin.DeleteAsync($"/api/admin-groups/{group}"));
+            Assert.Equal(HttpStatusCode.Unauthorized, (await last.GetAsync("/api/me")).StatusCode);
+            Assert.DoesNotContain(await Get("admin-users"), u => S(u, "userName") == @"LABTEST\bob");
+        }
+        finally { Samba("group", "delete", "Console Night"); Samba("group", "delete", "Console Admins"); }
     }
 }
