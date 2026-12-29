@@ -188,6 +188,7 @@ public static class ServerApp
         DistributionApi.Map(api);
         SoftwareApi.Map(api);
         OsdApi.Map(api);
+        UpdateApi.Map(api);
         DriverApi.Map(api);
         VariableApi.Map(api);
         BackupApi.Map(api);

@@ -183,12 +183,12 @@ a real Samba domain, and an upgrade from Phase 1 on Ubuntu.
 
 Still open from Phase 2:
 - Installing the agent as a Windows service: needs an administrator prompt, not tested yet. Tests ran it as a normal program.
-- A Microsoft domain controller and a domain-joined PC: not tested; Samba was used.
+- A domain-joined PC: not tested. Discovery and sign-in through a group work with a Microsoft domain controller (Windows Server 2025) since 2026-12-27.
 - Moved to Phase 3: pushing the agent from the console, which shares its remote-install code with distribution points.
 - Moved to Phases 4 and 5: maintenance windows and collection variables, where deployments first use them.
 - Moved to Phase 7: collection scoping of security roles, and user collections.
 - Moved to Phase 7: OIDC sign-in, and automatic agent upgrades. Running the install command again upgrades an agent.
-- Security roles for AD groups followed in 0.8.0. Not built: selecting several devices at once in the console.
+- Security roles for AD groups followed in 0.8.0. Selecting several devices at once followed in 0.9.0.
 
 ### Phase 3 status (2026-12-25)
 
@@ -255,7 +255,7 @@ Not tested: boot media as a CD, and BitLocker suspension when starting from Wind
 The "done when" is met only with the stand-in, **not with a real Windows**. Still open, besides the open points of Phase 5:
 - Needs the Windows ISO and the x64 PC: Sysprep, capturing and starting a real Windows, BitLocker, drivers of a real computer, and a real USB stick.
 - Moved to Phase 7: a progress window in the installed Windows, which can only be tested there.
-- Not built: steps for BitLocker and network settings, WMI conditions, older versions of images, building images on a Windows server.
+- Not built: WMI conditions, building images on a Windows server.
 
 ### Phase 7 status (2026-12-27)
 
@@ -275,14 +275,14 @@ Not tested, because it needs administrator rights on an installed Windows: the a
 distribution point service. The review did not cover the desktop app, the parsers for WIM, MSI, driver and network boot data, or attacks that only overload the server.
 
 Still open:
-- The progress window in the installed Windows, and everything that needs a real Windows image.
-- Running software as the signed-in user; sign-in through OIDC.
+- Everything that needs a real Windows image.
+- Sign-in through OIDC.
 - Before publishing: a name, a licence, and the points under "What publishing publicly adds".
 
-### Software updates later
-WSUS only runs on Windows. The likely design is agents scanning with the Windows Update
-API while the site controls approvals, rings, deadlines and maintenance windows, with an optional
-WSUS role on a Windows server.
+### Software updates
+WSUS only runs on Windows, so agents scan with the Windows Update API while the site controls
+approvals, rings, deadlines and maintenance windows. Built in 0.9.0. A role that manages a WSUS
+server is not planned; computers that are set to one use it.
 
 ## 6. Test lab
 
@@ -341,7 +341,7 @@ permissive with a patent grant) and **final name**.
 ### Added after Phase 7 (0.8.0)
 
 Built: only approved desktop consoles may sign in (each has its own key), allowed addresses for the console, security roles for Active Directory groups with nested membership, and a new look for the web console and the Windows app.
-Tested with a Samba domain, not yet with a Microsoft domain controller.
+Tested with a Samba domain, and with a Microsoft domain controller on 2026-12-27.
 
 **First real Windows installed** (Windows 11 Enterprise evaluation, x64, emulated, Secure Boot on). It found these faults, now fixed:
 - Windows asked for region and keyboard when the answers left them out.
@@ -352,4 +352,13 @@ Tested with a Samba domain, not yet with a Microsoft domain controller.
 
 How far this is proven: a complete installation from PXE took 2 hours 25 minutes before the last two fixes. With them, only the part from the first start of the new
 Windows was run again, from a saved disk. A complete run with the final version, real hardware, joining a domain and signing in to the new Windows are still open.
-If the agent does not start at all during the first start, nothing recovers the installation.
+If the agent did not start at all during the first start, nothing recovered the installation; see 0.9.0.
+
+### 0.9.0
+
+Built: Windows updates (rings, approvals, deadlines); software for the signed-in user; older versions of images; selecting several items at once; steps for network settings,
+BitLocker and Windows updates; a progress window in the new Windows; a second way to start the agent, which also ends first-run pages that are stuck.
+
+Proven: the rules, by automatic tests with a pretend computer; searching for updates with the real Windows Update; an installation from PXE with the stand-in system; the console in a browser.
+**Not proven, because each needs a real Windows as SYSTEM:** installing an update, running a program as the signed-in user, the progress window over the sign-in screen, the recovery,
+the network and BitLocker steps. The lab can test all but updates: `TPM=1 MODE=windows tests/lab/osd.sh` with a Windows ISO.

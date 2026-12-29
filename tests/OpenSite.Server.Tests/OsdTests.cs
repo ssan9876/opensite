@@ -84,6 +84,37 @@ public sealed class RunnerTests
         Assert.Equal("wipe", Ran);
     }
 
+    [Theory, InlineData("10.0.0.5", "24", "10.0.0.1", "10.0.0.2, 10.0.0.3", "corp.example.com", true), InlineData("10.0.0.5", "24", "", "10.0.0.2", "", true), InlineData("10.0.0.5; calc", "24", "", "10.0.0.2", "", false), InlineData("10.5", "24", "", "10.0.0.2", "", false),
+        InlineData("10.0.0.5", "33", "", "10.0.0.2", "", false), InlineData("10.0.0.5", "24", "", "", "", false), InlineData("10.0.0.5", "24", "", "10.0.0.2", "a'; calc", false), InlineData("%FixedAddress%", "24", "", "10.0.0.2", "", false)]
+    public void Network_settings_are_checked_on_the_computer(string address, string prefix, string gateway, string dns, string suffix, bool good)
+    {
+        if (good) Assert.Equal(address, NetworkValues.Check(address, prefix, gateway, dns, suffix).Address);
+        else Assert.Throws<StepException>(() => NetworkValues.Check(address, prefix, gateway, dns, suffix));
+    }
+
+    [Fact]
+    public void An_image_keeps_its_own_setup_script()
+    {
+        var drive = Path.Combine(Path.GetTempPath(), "opensite-" + Guid.NewGuid().ToString("N"));
+        var scripts = Path.Combine(drive, "Windows", "Setup", "Scripts");
+        var file = Path.Combine(scripts, "SetupComplete.cmd");
+        try
+        {
+            SetupScript.Add(drive);
+            Assert.Equal(2, Directory.GetFiles(scripts).Length);
+            SetupScript.Remove(drive);
+            Assert.Empty(Directory.GetFiles(scripts));
+            File.WriteAllBytes(file, [.. "echo "u8, 0xE9, 13, 10]); // not UTF-8
+            SetupScript.Add(drive);
+            SetupScript.Add(drive);
+            Assert.StartsWith("call \"%~dp0OpenSiteStart.cmd\"\r\necho ", File.ReadAllText(file, Encoding.Latin1));
+            SetupScript.Remove(drive);
+            Assert.Equal([.. "echo "u8, 0xE9, 13, 10], File.ReadAllBytes(file));
+            Assert.Single(Directory.GetFiles(scripts));
+        }
+        finally { Directory.Delete(drive, true); }
+    }
+
     [Theory, InlineData("PC-5CD1234XYZ-LONGER", "PC-5CD1234XYZ-L"), InlineData("12345", "PC-12345"), InlineData("  ü ", "PC"), InlineData("ab_c d-", "ABCD")]
     public void Computer_names_become_valid(string wanted, string name) => Assert.Equal(name, Unattend.Name(wanted));
 
@@ -325,6 +356,21 @@ public sealed class OsdTests(SiteFixture site) : IClassFixture<SiteFixture>
         await Says(HttpStatusCode.NotFound, () => run.Secret("win", "productKey"));
         await Says(HttpStatusCode.Unauthorized, () => pe.Secret("win", "adminPassword"));
 
+        // BitLocker: the recovery password goes to the site, and every look at it is on record
+        var recovery = string.Join('-', Enumerable.Repeat("123456", 8));
+        var bitlocker = Guid.NewGuid().ToString("B").ToUpperInvariant();
+        await run.SaveRecoveryKey(new("C:", bitlocker, recovery));
+        await run.SaveRecoveryKey(new("C:", bitlocker, recovery)); // a repeated step
+        await Says(HttpStatusCode.BadRequest, () => run.SaveRecoveryKey(new("C:", bitlocker, "123456")));
+        await Says(HttpStatusCode.Unauthorized, () => pe.SaveRecoveryKey(new("C:", bitlocker, recovery)));
+        var keys = await admin.GetStringAsync("/api/recovery-keys");
+        Assert.Contains(bitlocker.Trim('{', '}'), keys);
+        Assert.DoesNotContain(recovery, keys);
+        var saved = Assert.Single(JsonDocument.Parse(keys).RootElement.EnumerateArray());
+        Assert.Equal("LAB-PC1", saved.GetProperty("device").GetString());
+        Assert.Contains(recovery, await (await admin.PostAsync($"/api/recovery-keys/{saved.GetProperty("id").GetInt32()}/read", null)).Content.ReadAsStringAsync());
+        await using (var db = await site.Sql()) Assert.Equal(1, await db.ExecuteScalarAsync<int>("select count(*)::int from audit_log where action = 'Read recovery password' and object_name = 'LAB-PC1'"));
+
         // Downloads the image with nothing but the ticket
         var image = Assert.Single(job.Images);
         var access = await run.Locate(image.Manifest);
@@ -391,6 +437,47 @@ public sealed class OsdTests(SiteFixture site) : IClassFixture<SiteFixture>
     }
 
     [Fact]
+    public async Task Earlier_versions_of_an_image_can_be_used_again()
+    {
+        using var admin = await site.SignIn();
+        var boot = await Image(admin, "boot", "PE versions", "Windows PE");
+        var os = await Image(admin, "os", "Win versions", "Pro", "Enterprise");
+        await using var db = await site.Sql();
+        var path = Path.Combine(site.Root, "content", "source", "Win versions.wim");
+        async Task<JsonElement[]> Versions() => (await admin.GetFromJsonAsync<JsonElement>($"/api/images/os/{os}/versions")).EnumerateArray().ToArray();
+        int Current(JsonElement[] l) => l.Single(v => v.GetProperty("current").GetBoolean()).GetProperty("number").GetInt32();
+        async Task Update(int size, int expect, params string[] editions)
+        {
+            File.WriteAllBytes(path, FakeWim(size, editions));
+            (await admin.PostAsync($"/api/images/os/{os}/update", null)).EnsureSuccessStatusCode();
+            for (var i = 0; ; i++, await Task.Delay(100))
+            {
+                if (await db.ExecuteScalarAsync<string>("select state from package where image_id = @os", new { os }) == "Ready" && Current(await Versions()) == expect) return;
+                Assert.True(i < 200, "The new version was not read.");
+            }
+        }
+        await Update(310_000, 2, "Pro");
+        await Update(320_000, 3, "Pro", "Enterprise");
+        (await admin.PutAsJsonAsync($"/api/images/os/{os}/versions/1", new { note = "The good one", pinned = true })).EnsureSuccessStatusCode();
+        for (var n = 4; n <= 6; n++) await Update(330_000 + n * 1000, n, "Pro", "Enterprise");
+        for (var i = 0; i < 100 && (await Versions()).Length != 4; i++) await Task.Delay(100);
+        Assert.Equal([6, 5, 4, 1], (await Versions()).Select(v => v.GetProperty("number").GetInt32())); // three, and the one that is always kept
+
+        (await admin.PostAsync($"/api/images/os/{os}/versions/1/use", null)).EnsureSuccessStatusCode();
+        Assert.Equal(1, Current(await Versions()));
+        Assert.Equal(HttpStatusCode.Conflict, (await admin.DeleteAsync($"/api/images/os/{os}/versions/1")).StatusCode);
+        (await admin.DeleteAsync($"/api/images/os/{os}/versions/5")).EnsureSuccessStatusCode();
+
+        // A version without the edition that a sequence installs is refused, and an earlier file is recognised
+        await Update(345_000, 7, "Pro");
+        await Update(334_000, 4, "Pro", "Enterprise");
+        var steps = Steps(os);
+        steps[1] = Step("os", "apply-image", new() { ["image"] = os.ToString(), ["index"] = "2" });
+        await Id(admin.PostAsJsonAsync("/api/task-sequences", new { name = "Second edition", bootImageId = boot, steps, secrets = Password }));
+        Assert.Contains("edition number 2", await Refused(await admin.PostAsync($"/api/images/os/{os}/versions/7/use", null), HttpStatusCode.Conflict));
+    }
+
+    [Fact]
     public async Task Sequences_that_cannot_work_are_refused()
     {
         using var admin = await site.SignIn();
@@ -408,6 +495,8 @@ public sealed class OsdTests(SiteFixture site) : IClassFixture<SiteFixture>
         Assert.Contains("same ID", await No([.. good, Step("disk", "restart")]));
         Assert.Contains("sent separately", await No([.. good, Step("j", "join-domain", new() { ["domain"] = "a.b", ["user"] = "u", ["password"] = "secret" })]));
         Assert.Contains("no longer exists", await No([.. good, Step("app", "install-application", new() { ["apps"] = "99999" })]));
+        var personal = await Id(admin.PostAsJsonAsync("/api/applications", new { name = "Personal", version = "1", types = new[] { new { name = "Type", install = "setup.exe", asUser = true, detection = new[] { new { kind = "registry", path = @"HKCU\Software\Personal", test = "exists" } } } } }));
+        Assert.Contains("signed-in user", await No([.. good, Step("app", "install-application", new() { ["apps"] = personal.ToString() })]));
         Assert.Contains("edition", await No([good[0], Step("os", "apply-image", new() { ["image"] = os.ToString(), ["index"] = "4" }), good[2], good[3]]));
         Assert.Contains("product key", await No(good, new(Password) { ["win/productKey"] = "nope" }));
         Assert.Contains("set by the task sequence", await No([.. good, Step("v", "set-variable", new() { ["variable"] = "OSDrive", ["value"] = "C:" })]));

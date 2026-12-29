@@ -21,7 +21,7 @@ static class CenterPipe
 {
     public static string Name => Environment.GetEnvironmentVariable("OPENSITE_AGENT_PIPE") ?? "OpenSiteAgent";
 
-    public static async Task Run(SoftwareEngine engine, string site, CancellationToken stop)
+    public static async Task Run(SoftwareEngine engine, UpdateEngine updates, string site, CancellationToken stop)
     {
         var security = new PipeSecurity();
         void Rule(WellKnownSidType who, PipeAccessRights what, AccessControlType type) => security.AddAccessRule(new(new SecurityIdentifier(who, null), what, type));
@@ -39,7 +39,7 @@ static class CenterPipe
                 pipe = NamedPipeServerStreamAcl.Create(Name, PipeDirection.InOut, 16, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | (first ? PipeOptions.FirstPipeInstance : 0), 0, 0, security);
                 first = false;
                 await pipe.WaitForConnectionAsync(stop);
-                _ = Answer(pipe, engine, site, stop);
+                _ = Answer(pipe, engine, updates, site, stop);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
@@ -51,7 +51,7 @@ static class CenterPipe
         }
     }
 
-    static async Task Answer(NamedPipeServerStream pipe, SoftwareEngine engine, string site, CancellationToken stop)
+    static async Task Answer(NamedPipeServerStream pipe, SoftwareEngine engine, UpdateEngine updates, string site, CancellationToken stop)
     {
         await using var _ = pipe;
         try
@@ -65,11 +65,12 @@ static class CenterPipe
             switch (JsonSerializer.Deserialize(data.AsSpan(0, n), CenterJson.Default.CenterRequest))
             {
                 case { Command: "list" }: break;
+                case { Command: "install", Id: UpdateEngine.ItemId }: error = updates.Request(); break;
                 case { Command: "install" } r: error = engine.Request(r.Id, false); break;
                 case { Command: "uninstall" } r: error = engine.Request(r.Id, true); break;
                 default: error = "This request is not known."; break;
             }
-            await pipe.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(new CenterAnswer(site, engine.View().ToArray(), error), CenterJson.Default.CenterAnswer), limit.Token);
+            await pipe.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(new CenterAnswer(site, [.. updates.View(), .. engine.View()], error), CenterJson.Default.CenterAnswer), limit.Token);
             await pipe.WriteAsync("\n"u8.ToArray(), limit.Token);
             pipe.WaitForPipeDrain();
         }

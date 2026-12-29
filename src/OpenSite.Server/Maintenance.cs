@@ -31,6 +31,7 @@ public sealed class Maintenance(Database data, Pki pki, Listener listener, Conte
                     await db.ExecuteAsync("delete from device_action where completed_at < now() - interval '30 days'; delete from enrollment_token where expires_at < now() - interval '30 days'; delete from remote_install where finished_at < now() - interval '90 days' and dp_id is null");
                     await OsdService.Expire(db);
                     await Captures.Clean(db, library);
+                    await Api.UpdateCatalog.Clean(db);
                     await db.ExecuteAsync("delete from session where expires_at < now() or last_seen < now() - interval '1 day'");
                     if (pki.SiteCertificate.NotAfter < DateTime.Now.AddDays(30)) pki.Ensure(data.Config.HostName);
                 }

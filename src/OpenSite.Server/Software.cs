@@ -6,7 +6,7 @@ using OpenSite.Protocol;
 namespace OpenSite.Server;
 
 /// <summary>What an administrator enters for one deployment type, stored as JSON.</summary>
-public sealed record TypeSettings(string Install, string? Uninstall, int TimeoutMinutes, int[] SuccessCodes, int[] RestartCodes, DetectionRule[] Detection, AppRequirements Needs)
+public sealed record TypeSettings(string Install, string? Uninstall, int TimeoutMinutes, int[] SuccessCodes, int[] RestartCodes, DetectionRule[] Detection, AppRequirements Needs, bool AsUser = false)
 {
     public static TypeSettings Parse(string json) => JsonSerializer.Deserialize<TypeSettings>(json, JsonSerializerOptions.Web)!;
     public string ToJson() => JsonSerializer.Serialize(this, JsonSerializerOptions.Web);
@@ -40,7 +40,7 @@ public static class SoftwareCatalog
         return apps.Select(a => new AppDef(a.Id, a.Name, a.Publisher, a.Version, a.Description, types[a.Id].Select(t =>
         {
             var s = TypeSettings.Parse(t.Settings);
-            return new AppType(t.Id, t.Name, t.Package is not null, t.Manifest, t.Size ?? 0, s.Install, s.Uninstall, s.TimeoutMinutes, s.SuccessCodes, s.RestartCodes, s.Detection, s.Needs);
+            return new AppType(t.Id, t.Name, t.Package is not null, t.Manifest, t.Size ?? 0, s.Install, s.Uninstall, s.TimeoutMinutes, s.SuccessCodes, s.RestartCodes, s.Detection, s.Needs, s.AsUser);
         }).ToArray(), needs[a.Id].ToArray(), Replaces(a.Id))).ToArray();
     }
 

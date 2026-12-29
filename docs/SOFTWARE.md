@@ -12,6 +12,8 @@ Everything runs as SYSTEM without a window, so use the installer's silent option
 **Software Library > Applications > Create Application.** Add one or more **deployment types**; each computer uses the first one whose requirements it meets.
 
 - **Content:** a folder from your browser or on the site server. For an .msi file, **Use its details** fills in name, version, commands and detection.
+- **Install as:** the computer (SYSTEM, for everyone) or the signed-in user, for programs that belong to one person. As the user it has no administrator rights, can only read the content
+  folder, waits until somebody is signed in, and is installed again for the next person. Detection then also sees that person's files, `HKCU\` and variables such as `%LOCALAPPDATA%`.
 - **Commands:** run in the content folder. `.cmd`, `.ps1` and `.msi` files work too. Put paths with spaces in quotation marks.
 - **Detection:** file, registry, Windows Installer product, or a PowerShell script that writes any text if the application is installed. All rules must match.
 - **Requirements:** processor, Windows client or server, build, memory, free disk space.
@@ -37,7 +39,7 @@ Select an application, or a package that has programs, and choose **Deploy**.
 - If install and uninstall of the same application are both required, install wins.
 
 **To people instead of computers:** deploy to a user collection (**Assets and Compliance > User Collections**, filled from Active Directory). The software goes to the computer where such a
-person is signed in, and still runs as SYSTEM. This decides who is offered something; it is not a secret. The site believes the user name that a computer reports, so somebody who controls a
+person is signed in, and runs as SYSTEM unless the application installs as the signed-in user. This decides who is offered something; it is not a secret. The site believes the user name that a computer reports, so somebody who controls a
 managed computer can see what is deployed to any user. Do not put licence keys or passwords in commands or content.
 
 **Maintenance windows** belong to device collections. A computer with at least one window runs required software, and restarts, only inside a window
@@ -55,5 +57,5 @@ because it runs on computers. If a deployed task sequence uses it, that is the p
 
 ## Not possible yet
 
-Running as the signed-in user, deadlines in each computer's own time zone.
+Deadlines in each computer's own time zone.
 Upgrading an agent adds Software Center; its notification icon appears after the next sign-in.

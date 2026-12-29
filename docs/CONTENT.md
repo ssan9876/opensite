@@ -12,7 +12,7 @@ the site server's service account can read.
 - After changing files in the source folder, choose **Update Content**. Files are stored in parts of about 4 MB, so only changed parts are sent.
 - **Distribute Content** picks distribution points and groups. New versions follow by themselves.
 - **Validate** reads the stored copies again and replaces damaged parts. Each server also does this by itself, every 30 days by default.
-- The previous version is kept so running downloads can finish. Older ones are deleted.
+- The previous version is kept so running downloads can finish. Older ones are deleted. Images keep more; see [Versions of an image](IMAGING.md#versions-of-an-image).
 
 ## Add a distribution point
 

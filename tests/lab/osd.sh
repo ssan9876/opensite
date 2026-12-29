@@ -60,7 +60,7 @@ psql -qh localhost -p 5441 -U opensite_test postgres -c 'drop database if exists
 echo '{"siteCode":"LAB","siteName":"Lab","hostName":"site.lab.test","contentPath":"'$W'/content","database":{"host":"localhost","port":5441,"name":"osdlab","user":"opensite_test","password":"lab-only-password"},"admin":{"userName":"admin","password":"correct horse battery 9"}}' | $W/opensite-server setup --answer-file - || exit 1
 fi
 if [ -n "$FROM" ]; then
-  [ "$FROM" = $O ] || cp --sparse=always $FROM/disk.qcow2 $FROM/vars.fd $O/
+  [ "$FROM" = $O ] || cp -r --sparse=always $FROM/disk.qcow2 $FROM/vars.fd $([ -d $FROM/tpm ] && echo $FROM/tpm) $O/
   psql -qh localhost -p 5441 -U opensite_test postgres -c 'drop database if exists osdlab with (force)' -c 'create database osdlab'
   psql -qh localhost -p 5441 -U opensite_test osdlab -v ON_ERROR_STOP=1 -f $FROM/db.sql >/dev/null || exit 1
 fi
@@ -82,16 +82,17 @@ esac
 [ -n "$RESUME" ] || { cp /usr/share/OVMF/$V $O/vars.fd; qemu-img create -q -f qcow2 $O/disk.qcow2 ${DISK:-40G}; }
 start() { # the emulator ends at every restart, so that the disk can be copied
   for ((n = 1; ; n++)); do
-    [ -n "$SNAP" ] && { [ $n = 2 ] || [ $n = 3 ]; } && { mkdir -p $O/start$n; cp --sparse=always $O/disk.qcow2 $O/vars.fd $O/start$n/; pg_dump -h localhost -p 5441 -U opensite_test osdlab >$O/start$n/db.sql; }
+    [ -n "$SNAP" ] && { [ $n = 2 ] || [ $n = 3 ]; } && { mkdir -p $O/start$n; cp -r --sparse=always $O/disk.qcow2 $O/vars.fd $([ -n "$TPM" ] && echo $O/tpm) $O/start$n/; pg_dump -h localhost -p 5441 -U opensite_test osdlab >$O/start$n/db.sql; }
     machine || break
   done
 }
 machine() {
+[ -n "$TPM" ] && { mkdir -p $O/tpm; swtpm socket --tpm2 --tpmstate dir=$O/tpm --ctrl type=unixio,path=$O/tpm.sock --terminate --daemon; T="-chardev socket,id=tpm,path=$O/tpm.sock -tpmdev emulator,id=t,chardev=tpm -device tpm-crb,tpmdev=t"; }
 qemu-system-x86_64 -action reboot=shutdown -machine q35,smm=on -global driver=cfi.pflash01,property=secure,value=on -accel tcg,thread=multi -cpu Nehalem -smp ${SMP:-6} -m ${MEM:-4096} \
  -uuid 4c414230-0000-4000-8000-000000000001 -smbios type=1,manufacturer=Lab,product=Blank,serial=LAB0001,uuid=4c414230-0000-4000-8000-000000000001 \
  -drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/$C -drive if=pflash,format=raw,unit=1,file=$O/vars.fd \
  -drive if=none,id=d,file=$O/disk.qcow2,cache=unsafe -device ide-hd,drive=d,bus=ide.0,bootindex=${DISKBOOT:-2} \
- $M -netdev tap,id=n,ifname=tap77,script=no,downscript=no -device $CARD,netdev=n,mac=52:54:00:12:34:56$BOOTNET \
+ $T $M -netdev tap,id=n,ifname=tap77,script=no,downscript=no -device $CARD,netdev=n,mac=52:54:00:12:34:56$BOOTNET \
  -display none -vga std -serial file:$O/serial.log -monitor unix:$O/mon,server,nowait >>$O/qemu.log 2>&1
 }
 start & Q=$!

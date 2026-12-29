@@ -6,11 +6,11 @@ public static class StepTypes
 {
     public const string Group = "group", Command = "run-command", PowerShell = "run-powershell", Variable = "set-variable", Restart = "restart", Partition = "partition-disk", Image = "apply-image",
         Settings = "windows-settings", Agent = "setup-agent", App = "install-application", Program = "install-package", Domain = "join-domain",
-        Drivers = "apply-drivers", AutoDrivers = "auto-apply-drivers", Content = "download-content", Prepare = "prepare-capture", Capture = "capture-image";
+        Drivers = "apply-drivers", AutoDrivers = "auto-apply-drivers", Content = "download-content", Prepare = "prepare-capture", Capture = "capture-image", BitLocker = "enable-bitlocker", Network = "network-settings", Updates = "install-updates";
     /// <summary>Steps that work in Windows PE only, before "setup-agent".</summary>
     public static readonly string[] Before = [Partition, Image, Settings, Drivers, AutoDrivers];
     /// <summary>Steps that need the installed Windows, after "setup-agent".</summary>
-    public static readonly string[] After = [App, Program, Domain, Restart, Prepare];
+    public static readonly string[] After = [App, Program, Domain, Network, Updates, BitLocker, Restart, Prepare];
     public static readonly string[] All = [Group, Command, PowerShell, Variable, Content, .. Before, Agent, .. After, Capture];
     /// <summary>Settings that are stored encrypted. The computer asks for each one at the moment it needs it.</summary>
     public static readonly (string Type, string Setting)[] Secrets = [(Settings, "adminPassword"), (Settings, "productKey"), (Domain, "password")];
@@ -52,6 +52,8 @@ public sealed record OsdStart(SignedPolicy Job, string Secret);
 public sealed record OsdProgress(string State, int Step, int Steps, string Text, int? Percent, string Log);
 public sealed record OsdSecretRequest(string Step, string Setting);
 public sealed record OsdSecret(string Value);
+/// <param name="KeyId">The ID that Windows shows when it asks for the recovery password.</param>
+public sealed record RecoveryKey(string Drive, string KeyId, string Password);
 
 // Starting computers from the network
 /// <param name="Resume">Go on with this run, whose state is on the disk.</param>

@@ -115,6 +115,12 @@ public sealed class SiteClient : IDisposable, IContentSource
         await Check(a, ct);
     }
 
+    public async Task ReportUpdates(UpdateReport r, CancellationToken ct = default)
+    {
+        using var a = await _http.PostAsJsonAsync("updates", r, ProtocolJson.Default.UpdateReport, ct);
+        await Check(a, ct);
+    }
+
     public Task<OsdOffers> Offers(OsdAsk r, CancellationToken ct = default) => Send("osd/offers", r, ProtocolJson.Default.OsdAsk, ProtocolJson.Default.OsdOffers, ct);
     public Task<OsdStart> StartRun(OsdAsk r, CancellationToken ct = default) => Send("osd/start", r, ProtocolJson.Default.OsdAsk, ProtocolJson.Default.OsdStart, ct);
     public async Task<string> Secret(string step, string setting, CancellationToken ct = default) => (await Send("osd/secret", new(step, setting), ProtocolJson.Default.OsdSecretRequest, ProtocolJson.Default.OsdSecret, ct)).Value;
@@ -137,6 +143,11 @@ public sealed class SiteClient : IDisposable, IContentSource
     public Task<OsdDrivers> Drivers(OsdDevices r, CancellationToken ct = default) => Send("osd/drivers", r, ProtocolJson.Default.OsdDevices, ProtocolJson.Default.OsdDrivers, ct);
     /// <summary>A one-time token with which this computer enrols as the device that the run belongs to.</summary>
     public async Task<string> EnrollToken(CancellationToken ct = default) => (await Send("osd/enroll-token", new("", ""), ProtocolJson.Default.OsdSecretRequest, ProtocolJson.Default.OsdSecret, ct)).Value;
+    public async Task SaveRecoveryKey(RecoveryKey r, CancellationToken ct = default)
+    {
+        using var a = await _http.PostAsJsonAsync("osd/recovery-key", r, ProtocolJson.Default.RecoveryKey, ct);
+        await Check(a, ct);
+    }
     public async Task Progress(OsdProgress r, CancellationToken ct = default)
     {
         using var a = await _http.PostAsJsonAsync("osd/progress", r, ProtocolJson.Default.OsdProgress, ct);

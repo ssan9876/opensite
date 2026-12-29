@@ -76,6 +76,9 @@ def prepare(dp):
         step('bad', 'run-command', 'Fails but continues', settings={'command': 'cmd /c exit 5'}, continueOnError=True),
         step('end', 'run-command', 'Look around', settings={'command': 'cmd /c "echo %ComputerName% %OSDrive% && dir %SystemDrive%\\Apps && if exist %SystemDrive%\\Windows\\Panther\\unattend.xml exit 7"'})]
     if WINDOWS: steps[0]['children'] = [s for s in steps[0]['children'] if s['id'] != 'flat']
+    if WINDOWS:
+        steps.insert(1, step('net', 'network-settings', 'Fixed Address', settings={'mode': 'static', 'address': '%FixedAddress%', 'prefix': '24', 'gateway': '10.77.0.1', 'dns': '10.77.0.2', 'suffix': 'lab.test'}))
+        if os.environ.get('TPM'): steps.append(step('bde', 'enable-bitlocker', 'Enable BitLocker'))
     if CAPTURE:
         drivers = api('/driver-packages', {'name': 'virtio', 'source': src + 'virtio', 'dpIds': [target]})['id']
         files = api('/packages', {'name': 'Files', 'source': src + 'app', 'dpIds': [target]})['id']
@@ -92,7 +95,7 @@ def prepare(dp):
     pc = api('/devices/import', {'name': 'BLANK1', 'mac': '52:54:00:12:34:56'})['id']
     limit = next(c['id'] for c in api('/collections') if c['builtIn'] and not c['unknown'])
     col = api('/collections', {'name': 'Rebuild', 'limitingId': limit, 'rules': [{'kind': 'direct', 'deviceId': pc}]})['id']
-    api(f'/devices/{pc}/variables', {'items': [{'name': 'Office', 'value': 'Rome', 'hidden': False}, {'name': 'Key', 'value': 'must-not-be-seen', 'hidden': True}]}, 'PUT')
+    api(f'/devices/{pc}/variables', {'items': [{'name': 'Office', 'value': 'Rome', 'hidden': False}, {'name': 'FixedAddress', 'value': '10.77.0.60', 'hidden': False}, {'name': 'Key', 'value': 'must-not-be-seen', 'hidden': True}]}, 'PUT')
     api('/osd-deployments', {'sequenceId': seq, 'collectionId': col, 'required': True, 'confirmDevices': 1})
     until('content on the distribution point', lambda: not api(f'/task-sequences/{seq}')['missing'], 1800 if WINDOWS else 180)
     if MEDIA:
@@ -137,6 +140,7 @@ def watch(seconds):
                     continue
                 d = until('device online with inventory', lambda: next((x for x in api('/devices') if x.get('lastSeen') and x.get('agentVersion') and (x.get('lastInventory') or not WINDOWS)), None), 1800 if WINDOWS else 120)
                 print('DEVICE', json.dumps(d)); print('ALL', len(api('/devices')), 'devices')
+                if WINDOWS: print('KEYS', [(k['device'], k['drive'], k['keyId']) for k in api('/recovery-keys')])
                 if AGAIN and not first:
                     first = runs[0]['id']
                     own = api('/distribution-points')[0]; api(f'/distribution-points/{own["id"]}', {**own, 'pxe': False}, 'PUT')

@@ -27,7 +27,7 @@ public static partial class SequenceRules
     {
         [StepTypes.Group] = [], [StepTypes.Command] = ["command", "timeoutMinutes", "successCodes"], [StepTypes.PowerShell] = ["script", "timeoutMinutes"], [StepTypes.Variable] = ["variable", "value"], [StepTypes.Restart] = ["target"],
         [StepTypes.Partition] = ["disk"], [StepTypes.Image] = ["image", "index"], [StepTypes.Settings] = ["computerName", "owner", "organization", "timeZone", "language", "keyboard"], [StepTypes.Agent] = [],
-        [StepTypes.App] = ["apps"], [StepTypes.Program] = ["program"], [StepTypes.Domain] = ["domain", "ou", "user"],
+        [StepTypes.App] = ["apps"], [StepTypes.Program] = ["program"], [StepTypes.Domain] = ["domain", "ou", "user"], [StepTypes.BitLocker] = ["method", "everything", "directory"], [StepTypes.Updates] = ["kinds"], [StepTypes.Network] = ["mode", "address", "prefix", "gateway", "dns", "suffix"],
         [StepTypes.Drivers] = ["package"], [StepTypes.AutoDrivers] = [], [StepTypes.Prepare] = [], [StepTypes.Capture] = ["name", "force"], [StepTypes.Content] = ["package", "folder", "variable"]
     };
     /// <summary>Set by the engine itself.</summary>
@@ -118,6 +118,16 @@ public static partial class SequenceRules
             case StepTypes.Content: Need(int.TryParse(s.Get("package"), out _), "choose a package."); Need(s.Get("variable") is "" || VariableName().IsMatch(s.Get("variable")) && !ReadOnlyVariables.Contains(s.Get("variable"), StringComparer.OrdinalIgnoreCase), "a variable name has letters, digits and underscores.");
                 Need(s.Get("folder") is "" || FolderPath().IsMatch(s.Get("folder")), "enter a full path such as C:\\Setup or %OSDrive%\\Setup, or leave it empty."); break;
             case StepTypes.Domain: Need(Domain().IsMatch(s.Get("domain")), "enter the domain name."); Need(s.Get("user").Trim().Length > 0, "enter an account that may join computers."); Need(secrets.Contains(s.Id + "/password"), "enter the password."); break;
+            case StepTypes.BitLocker: Need(s.Get("method") is "" or "xts-aes-128" or "xts-aes-256", "choose an encryption method."); break;
+            case StepTypes.Updates: Need(s.Get("kinds").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).All(k => UpdateKinds.All.Contains(k)), "a kind of update does not exist."); break;
+            case StepTypes.Network:
+                Need(s.Get("mode") is "static" or "dhcp", "choose how the adapter gets its address.");
+                if (s.Get("mode") == "dhcp") break;
+                foreach (var (k, what) in new[] { ("address", "an address"), ("prefix", "a prefix length"), ("dns", "at least one DNS server") }) Need(s.Get(k).Trim().Length > 0, $"enter {what}.");
+                foreach (var (k, what) in new[] { ("address", "address"), ("gateway", "gateway"), ("dns", "list of DNS servers") }) // variables are checked on the computer
+                    Need(s.Get(k).Contains('%') || s.Get(k).Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).All(x => System.Net.IPAddress.TryParse(x, out var ip) && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork), $"this is not a valid {what}.");
+                Need(s.Get("prefix").Contains('%') || int.TryParse(s.Get("prefix"), out var bits) && bits is >= 8 and <= 30, "the prefix length must be 8 to 30, such as 24 for 255.255.255.0.");
+                break;
             case StepTypes.Settings:
                 Need(s.Get("computerName") is "" || ComputerName().IsMatch(s.Get("computerName")), "a computer name has letters, digits and hyphens. It may contain variables such as %SerialNumber%.");
                 Need(s.Get("language") is "" || Language().IsMatch(s.Get("language")), "a language looks like en-US.");

@@ -4,7 +4,7 @@ using OpenSite.Protocol;
 
 namespace OpenSite.Server.Api;
 
-public sealed record TypeInput(int? Id, string? Name, string? Source, string? Install, string? Uninstall, int? TimeoutMinutes, int[]? SuccessCodes, int[]? RestartCodes, DetectionRule[]? Detection, AppRequirements? Needs);
+public sealed record TypeInput(int? Id, string? Name, string? Source, string? Install, string? Uninstall, int? TimeoutMinutes, int[]? SuccessCodes, int[]? RestartCodes, DetectionRule[]? Detection, AppRequirements? Needs, bool AsUser = false);
 public sealed record AppInput(string? Name, string? Publisher, string? Version, string? Description, TypeInput[]? Types, int[]? Needs, AppLink[]? Supersedes, int[]? DpIds, int[]? GroupIds);
 public sealed record ProgramInput(int? Id, string? Name, string? Command, int? TimeoutMinutes, int[]? SuccessCodes, int[]? RestartCodes);
 public sealed record ProgramsInput(ProgramInput[]? Programs);
@@ -52,24 +52,24 @@ public static class SoftwareApi
     static int[] Codes(int[]? codes, params int[] normal) => codes is { Length: > 50 } ? throw new InputException("There are too many exit codes.") : codes ?? normal;
     static string Command(string? c, string what) => string.IsNullOrWhiteSpace(c) || c.Length > 4000 || c.AsSpan().IndexOfAny('\0', '\r', '\n') >= 0 ? throw new InputException($"Enter {what}: one line of up to 4000 characters.") : c.Trim();
 
-    public static void CheckRule(DetectionRule d, string name)
+    public static void CheckRule(DetectionRule d, string name, bool user = false)
     {
         if (string.IsNullOrWhiteSpace(d.Path) || d.Path.Length > 20000) throw new InputException($"{name}: a detection rule is not complete.");
         if (d.Kind is not ("file" or "registry" or "msi" or "script") || d.Test is not ("exists" or "equals" or "version")) throw new InputException($"{name}: a detection rule has an unknown type.");
         if (d.Test == "equals" && (d.Kind != "registry" || d.Value is null) || d.Test == "version" && (d.Kind == "script" || !System.Text.RegularExpressions.Regex.IsMatch(d.Value ?? "", @"^\d{1,9}(\.\d{1,9}){0,3}$"))) throw new InputException($"{name}: enter the value to compare with. Versions look like 1.2.3.4.");
         if (d.Kind == "msi" && !Guid.TryParseExact(d.Path, "B", out _)) throw new InputException($"{name}: a product code looks like {{12345678-1234-1234-1234-123456789ABC}}.");
-        if (d.Kind == "registry" && !System.Text.RegularExpressions.Regex.IsMatch(d.Path, @"^HK(LM|CR|U)\\.+")) throw new InputException($"{name}: a registry key must start with HKLM\\, HKCR\\ or HKU\\.");
+        if (d.Kind == "registry" && !System.Text.RegularExpressions.Regex.IsMatch(d.Path, user ? @"^HK(LM|CR|U|CU)\\.+" : @"^HK(LM|CR|U)\\.+")) throw new InputException($"{name}: a registry key must start with HKLM\\, HKCR\\ or HKU\\{(user ? " or HKCU\\" : ". HKCU\\ only works for an application that installs as the signed-in user")}.");
     }
 
     static TypeSettings Check(TypeInput t)
     {
         if (string.IsNullOrWhiteSpace(t.Name) || t.Name.Length > 200) throw new InputException("Each deployment type needs a name of up to 200 characters.");
         if (t.Detection is not { Length: > 0 and <= 20 } rules) throw new InputException($"{t.Name}: add 1 to 20 detection rules. Without one, the agent cannot tell whether the application is installed.");
-        foreach (var d in rules) CheckRule(d, t.Name);
+        foreach (var d in rules) CheckRule(d, t.Name, t.AsUser);
         var n = t.Needs ?? new(null, null, null, null, null);
         if (n.Architectures?.Any(a => a is not ("x64" or "Arm64")) == true || n.Edition is not (null or "" or "workstation" or "server") || n.MinBuild < 0 || n.MinMemoryMb < 0 || n.MinDiskMb < 0) throw new InputException($"{t.Name}: a requirement is not valid.");
         return new(Command(t.Install, $"the installation command of {t.Name}"), string.IsNullOrWhiteSpace(t.Uninstall) ? null : Command(t.Uninstall, "the uninstall command"), Timeout(t.TimeoutMinutes), Codes(t.SuccessCodes, 0, 1707), Codes(t.RestartCodes, 3010, 1641), rules,
-            n with { Architectures = n.Architectures is { Length: > 0 } a2 ? a2 : null, Edition = string.IsNullOrEmpty(n.Edition) ? null : n.Edition });
+            n with { Architectures = n.Architectures is { Length: > 0 } a2 ? a2 : null, Edition = string.IsNullOrEmpty(n.Edition) ? null : n.Edition }, t.AsUser);
     }
 
     static void MapApplications(RouteGroupBuilder api)
@@ -99,7 +99,7 @@ public static class SoftwareApi
             return Results.Ok(new
             {
                 id, a.Name, a.Publisher, a.Version, a.Description,
-                types = types.Select(t => { var s = TypeSettings.Parse(t.Settings); return new { t.Id, t.Name, t.Source, packageId = t.Package, state = t.State, t.Error, s.Install, s.Uninstall, s.TimeoutMinutes, s.SuccessCodes, s.RestartCodes, s.Detection, s.Needs }; }),
+                types = types.Select(t => { var s = TypeSettings.Parse(t.Settings); return new { t.Id, t.Name, t.Source, packageId = t.Package, state = t.State, t.Error, s.Install, s.Uninstall, s.TimeoutMinutes, s.SuccessCodes, s.RestartCodes, s.Detection, s.Needs, s.AsUser }; }),
                 needs = await db.QueryAsync<int>("select needs_id from app_dependency where app_id = @id", new { id }),
                 supersedes = await db.QueryAsync("select old_id as app, uninstall from app_supersede where app_id = @id", new { id }),
                 usedBy = await db.QueryAsync<string>("select trim(a.name || ' ' || a.version) from application a where exists (select 1 from app_dependency d where d.app_id = a.id and d.needs_id = @id) or exists (select 1 from app_supersede s where s.app_id = a.id and s.old_id = @id) order by 1", new { id })

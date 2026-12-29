@@ -13,9 +13,12 @@ interface IMachine
     DateTimeOffset BootTime { get; }
     TimeZoneInfo Zone { get; }
     MachineFacts Facts();
-    Task<bool> Detect(DetectionRule rule, CancellationToken ct);
+    /// <summary>Tells signed-in users apart. Null if nobody is signed in.</summary>
+    string? User { get; }
+    /// <param name="user">Look and run as the signed-in user instead of as this service.</param>
+    Task<bool> Detect(DetectionRule rule, bool user, CancellationToken ct);
     /// <summary>Runs a command and returns its exit code. Throws <see cref="TimeoutException"/> after stopping it.</summary>
-    Task<int> Run(string command, string folder, TimeSpan limit, CancellationToken ct);
+    Task<int> Run(string command, string folder, TimeSpan limit, bool user, CancellationToken ct);
     void Restart(int minutes, string reason);
 }
 
@@ -33,7 +36,7 @@ sealed partial class SoftwareJson : JsonSerializerContext;
 /// Carries out deployments: checks what is installed, waits for deadlines and maintenance windows, downloads, installs, checks again and reports.
 /// It works from the last policy on disk, so deadlines also hold while the site server is away.
 /// </summary>
-sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> connect, Func<ContentAccess, ContentLocation, IContentSource> open, Action<string> log, Func<int, CancellationToken, Task<bool>>? begin = null, Func<double>? spread = null)
+sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> connect, Func<ContentAccess, ContentLocation, IContentSource> open, Action<string> log, Func<int, CancellationToken, Task<bool>>? begin = null, Func<double>? spread = null, Turn? turn = null)
 {
     static readonly TimeSpan Recheck = TimeSpan.FromHours(6);
     readonly Lock _gate = new();
@@ -129,11 +132,23 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
             catch (Exception e) { log("The software check failed: " + e); next = machine.Now.AddMinutes(15); }
             var wait = next - machine.Now;
             // Never sleeps for long, because the clock may be changed or the computer may sleep in between
-            try { await _signal.WaitAsync(wait < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : wait > TimeSpan.FromMinutes(30) ? TimeSpan.FromMinutes(30) : wait, stop); } catch (OperationCanceledException) { return; }
+            var until = Environment.TickCount64 + (long)Math.Clamp(wait.TotalMilliseconds, 1000, 30 * 60000);
+            try
+            {
+                while (Environment.TickCount64 < until)
+                {
+                    if (await _signal.WaitAsync((int)Math.Clamp(until - Environment.TickCount64, 1, 20000), stop)) break;
+                    if (ForUsers && machine.User is { } user && user != _user) break; // somebody else signed in
+                }
+            }
+            catch (OperationCanceledException) { return; }
         }
     }
 
     // ---- One check of everything ----
+
+    string? _user;
+    bool ForUsers { get { lock (_gate) return _state.Policy?.Apps.Any(a => a.Types.Any(t => t.AsUser)) == true; } }
 
     DateTimeOffset _next;
     void WakeAt(DateTimeOffset at) { if (at < _next) _next = at; }
@@ -143,6 +158,7 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
     {
         _next = machine.Now + Recheck;
         _ahead.Clear();
+        if (ForUsers) _user = machine.User;
         SoftwarePolicy? policy;
         lock (_gate) policy = _state.Policy;
         if (policy is null) return _next;
@@ -223,7 +239,7 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
         var uninstall = d.Uninstall || i.Request == "uninstall";
         AppType? type;
         try { type = uninstall ? await Installed(app, stop) : app.Types.FirstOrDefault(t => Problem(t, facts) is null); }
-        catch (DetectionException e) { Fail(d, e.Message); return; }
+        catch (DetectionException e) { Unclear(d, i, e); return; }
         if (uninstall)
         {
             if (type is null) { if (d.Uninstall) Set(d, SoftwareStates.Succeeded, null, i.Code); else Set(d, SoftwareStates.Available, also: x => x with { Request = null }); return; }
@@ -233,7 +249,7 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
         }
         if (type is null) { Set(d, SoftwareStates.NotApplicable, string.Join(" ", app.Types.Select(t => (app.Types.Length > 1 ? t.Name + ": " : "") + Problem(t, facts))), also: x => x with { Request = null }); return; }
         bool present;
-        try { present = await Detect(type, stop); } catch (DetectionException e) { Fail(d, e.Message); return; }
+        try { present = await Detect(type, stop); } catch (DetectionException e) { Unclear(d, i, e); return; }
         if (present) { Set(d, SoftwareStates.Succeeded, null, i.State is SoftwareStates.Succeeded or SoftwareStates.RestartNeeded ? i.Code : null, x => x with { Request = null, Attempts = 0, RetryAt = null }); return; }
         List<Content> parts = [];
         if (d.Early && d.Required && i.Request is null) try { await Needed(p, app, type, facts, parts, [], stop); } catch (DetectionException) { }
@@ -354,6 +370,7 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
         // Whoever clicked it has read the warning and is waiting
         var minutes = d.Sequence is not null && !d.Required ? 1 : p.RestartMinutes;
         log($"The computer restarts in {minutes} minutes{(d.Sequence is null ? " to finish an installation" : " into Windows PE")}.");
+        if (turn is not null) turn.RestartAt = machine.Now.AddMinutes(minutes);
         machine.Restart(minutes, d.Sequence?.Erases == true ? "Your organization installs Windows again on this computer. All programs and files on it are erased."
             : d.Sequence is not null ? "Your organization runs maintenance on this computer. Save your work." : "Your organization installed software that needs a restart. Save your work.");
     }
@@ -361,12 +378,21 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
     // ---- Doing it ----
 
     sealed record Result(string State, int? Code, string? Message, bool Later = false);
-    sealed class DetectionException(string message) : Exception(message);
+    class DetectionException(string message) : Exception(message);
+    sealed class NobodyException() : DetectionException(Nobody);
+    const string Nobody = "Waiting for someone to sign in.";
+
+    /// <summary>With nobody signed in, what is known about the last user stays.</summary>
+    void Unclear(Deployment d, Progress i, DetectionException e)
+    {
+        if (e is not NobodyException) Fail(d, e.Message);
+        else if (i.Request is not null || i.State is not (SoftwareStates.Succeeded or SoftwareStates.Available or SoftwareStates.Failed)) Set(d, SoftwareStates.Waiting, Nobody);
+    }
 
     bool _working;
     DateTimeOffset _heldUntil;
     /// <summary>Keeps new installations from starting, because the agent is about to be replaced. Refused while one runs.</summary>
-    public bool Hold(TimeSpan time) { lock (_gate) { if (_working) return false; _heldUntil = machine.Now + time; return true; } }
+    public bool Hold(TimeSpan time) { lock (_gate) { if (_working) return false; if (turn is not null) turn.HeldUntil = machine.Now + time; _heldUntil = machine.Now + time; return true; } }
 
     async Task Attempt(Deployment d, CancellationToken stop, Func<Task<Result>> work)
     {
@@ -375,7 +401,12 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
             if (_heldUntil > machine.Now && _heldUntil < machine.Now.AddHours(1)) { WakeAt(_heldUntil); return; }
             _working = true;
         }
-        try { await AttemptNow(d, stop, work); } finally { lock (_gate) _working = false; }
+        try
+        {
+            if (turn is not null) await turn.Gate.WaitAsync(stop); // Windows updates may be installing
+            try { await AttemptNow(d, stop, work); } finally { turn?.Gate.Release(); }
+        }
+        finally { lock (_gate) _working = false; }
     }
 
     async Task AttemptNow(Deployment d, CancellationToken stop, Func<Task<Result>> work)
@@ -384,6 +415,7 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
         var began = machine.Now;
         try { r = await work(); }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { throw; }
+        catch (NobodyException) { r = new(SoftwareStates.Waiting, null, Nobody, true); }
         catch (Exception e) when (e is DetectionException or TimeoutException or IOException or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception or InvalidOperationException) { r = new(SoftwareStates.Failed, null, e.Message); }
         catch (Exception e) when (e is SiteException or HttpRequestException or OperationCanceledException) { r = new(SoftwareStates.Waiting, null, "The files cannot be downloaded yet: " + (e is SiteException ? e : e.GetBaseException()).Message, true); }
         if (r.State == SoftwareStates.Failed) Fail(d, r.Message, r.Code);
@@ -404,8 +436,9 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
 
     async Task<bool> Detect(AppType t, CancellationToken stop)
     {
+        if (t.AsUser && machine.User is null) throw new NobodyException();
         foreach (var r in t.Detection)
-            try { if (!await machine.Detect(r, stop)) return false; }
+            try { if (!await machine.Detect(r, t.AsUser, stop)) return false; }
             catch (Exception e) when (!stop.IsCancellationRequested) { throw new DetectionException($"A detection rule of {t.Name} failed: {e.Message}"); }
         return t.Detection.Length > 0;
     }
@@ -431,7 +464,7 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
                 if (r.State is not (SoftwareStates.Succeeded or SoftwareStates.RestartNeeded)) return r with { Message = $"The earlier {gone.Name} {gone.Version} could not be removed. {r.Message}" };
                 if (r.State == SoftwareStates.RestartNeeded) restart = true;
             }
-        var done = Finished(await Execute(d, app.Name, type.HasContent, type.Manifest, type.Size, type.Install, type.TimeoutMinutes, stop), type.SuccessCodes, type.RestartCodes);
+        var done = Finished(await Execute(d, app.Name, type.HasContent, type.Manifest, type.Size, type.Install, type.TimeoutMinutes, stop, type.AsUser), type.SuccessCodes, type.RestartCodes);
         path.Remove(app.Id);
         // After a code that asks for a restart, detection may only succeed later
         if (done.State == SoftwareStates.Succeeded && !await Detect(type, stop)) return new(SoftwareStates.Failed, done.Code, "The installation reported success, but the detection rules do not find the application.");
@@ -441,7 +474,7 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
     async Task<Result> Remove(Deployment d, AppDef app, AppType type, CancellationToken stop)
     {
         if (type.Uninstall is null) return new(SoftwareStates.Failed, null, $"{app.Name} has no uninstall command.");
-        var r = Finished(await Execute(d, app.Name, type.HasContent, type.Manifest, type.Size, type.Uninstall, type.TimeoutMinutes, stop), type.SuccessCodes, type.RestartCodes);
+        var r = Finished(await Execute(d, app.Name, type.HasContent, type.Manifest, type.Size, type.Uninstall, type.TimeoutMinutes, stop, type.AsUser), type.SuccessCodes, type.RestartCodes);
         return r.State == SoftwareStates.Succeeded && await Detect(type, stop) ? new(SoftwareStates.Failed, r.Code, "The uninstall command reported success, but the application is still found.") : r;
     }
 
@@ -461,8 +494,9 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
     }
 
     /// <summary>Downloads the files if there are any, then runs the command in their folder. Null means the content is not ready on the site.</summary>
-    async Task<int?> Execute(Deployment d, string name, bool hasContent, string? manifest, long size, string command, int minutes, CancellationToken stop)
+    async Task<int?> Execute(Deployment d, string name, bool hasContent, string? manifest, long size, string command, int minutes, CancellationToken stop, bool user = false)
     {
+        if (user && machine.User is null) throw new NobodyException();
         var folder = Path.Combine(dir, "cache", "empty");
         if (hasContent)
         {
@@ -473,7 +507,7 @@ sealed class SoftwareEngine(IMachine machine, string dir, Func<SiteClient> conne
         Set(d, SoftwareStates.Running, name);
         await Send(stop);
         log($"Running the command for {name}.");
-        return await machine.Run(command, folder, TimeSpan.FromMinutes(minutes), stop);
+        return await machine.Run(command, folder, TimeSpan.FromMinutes(minutes), user, stop);
     }
 
     string Folder(string manifest) => Path.Combine(dir, "cache", manifest);

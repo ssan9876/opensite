@@ -32,7 +32,7 @@ sealed partial class OsdSteps(Func<OsdRunner> runner, Func<SiteClient> connect, 
     /// <summary>Also used before there is a run, by a computer that starts one from Windows.</summary>
     public static Task<int> Execute(string command, string folder, Action<string> log, Action<string>? line, CancellationToken stop) => new OsdSteps(null!, null!, log, (_, _) => { }, () => { }).Run(command, folder, TimeSpan.FromMinutes(10), line, stop);
 
-    public Task<bool> Detect(DetectionRule r, CancellationToken stop) { PrivateFiles.CreateFolder(Work); return new Machine(Work).Detect(r, stop); }
+    public Task<bool> Detect(DetectionRule r, CancellationToken stop) { PrivateFiles.CreateFolder(Work); return new Machine(Work).Detect(r, false, stop); }
 
     public async Task<StepEnd> Act(OsdStep s, CancellationToken stop)
     {
@@ -83,6 +83,9 @@ sealed partial class OsdSteps(Func<OsdRunner> runner, Func<SiteClient> connect, 
             case StepTypes.App: return await Install(int.Parse(s.Get("apps")), null, stop);
             case StepTypes.Program: return await Install(null, R.State.Job.Programs.First(p => p.Id == int.Parse(s.Get("program"))), stop);
             case StepTypes.Domain: await Join(Get("domain"), Get("ou"), Get("user"), await Secret(s.Id, "password", stop), stop); return StepEnd.Restart;
+            case StepTypes.BitLocker: await Encrypt(Get("method"), s.Get("everything") == "true", s.Get("directory") == "true", stop); return StepEnd.Done;
+            case StepTypes.Network: await Network(s.Get("mode"), Get("address"), Get("prefix"), Get("gateway"), Get("dns"), Get("suffix"), stop); return StepEnd.Done;
+            case StepTypes.Updates: return await Updates(s.Get("kinds").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), stop);
             default: throw new StepException($"This agent does not know the step type \"{s.Type}\". Update the site server.");
         }
     }
@@ -90,7 +93,7 @@ sealed partial class OsdSteps(Func<OsdRunner> runner, Func<SiteClient> connect, 
     async Task<string> Secret(string step, string setting, CancellationToken stop) { using var site = connect(); return await site.Secret(step, setting, stop); }
 
     /// <summary>Runs a command and copies its output to the log.</summary>
-    async Task<int> Run(string command, string folder, TimeSpan limit, Action<string>? line, CancellationToken stop)
+    async Task<int> Run(string command, string folder, TimeSpan limit, Action<string>? line, CancellationToken stop, bool quiet = false)
     {
         PrivateFiles.CreateFolder(folder);
         var (file, arguments) = Machine.Parse(command, folder);
@@ -108,7 +111,7 @@ sealed partial class OsdSteps(Func<OsdRunner> runner, Func<SiteClient> connect, 
                 {
                     text = text.TrimEnd();
                     if (line is not null) line(text);
-                    if (text.Trim().Length > 0 && (line is null || !text.Contains('%')) && Interlocked.Increment(ref count) <= 400) log("   " + text);
+                    if (!quiet && text.Trim().Length > 0 && (line is null || !text.Contains('%')) && Interlocked.Increment(ref count) <= 400) log("   " + text);
                 }
             }
             var copies = Task.WhenAll(Copy(p.StandardOutput), Copy(p.StandardError));
@@ -357,6 +360,7 @@ sealed partial class OsdSteps(Func<OsdRunner> runner, Func<SiteClient> connect, 
         if (R["Setup_step"] is { Length: > 0 } step) try { key = await Secret(step, "productKey", stop); } catch (SiteException e) when (e.Status == System.Net.HttpStatusCode.NotFound) { }
         Directory.CreateDirectory(AgentFolder(Drive));
         File.Copy(Environment.ProcessPath!, Path.Combine(AgentFolder(Drive), "opensite-agent.exe"), true);
+        SetupScript.Add(Drive);
         var file = AnswerFiles(Drive)[0];
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         // Meets every password rule; nobody ever learns it
@@ -383,6 +387,7 @@ sealed partial class OsdSteps(Func<OsdRunner> runner, Func<SiteClient> connect, 
             Accounts.SetAdministrator(password);
             FirstRun.CleanUp(log);
             StartTime.Restore();
+            SetupScript.Remove(SystemDrive);
             log(password is null ? "The local administrator account was switched off." : "The local administrator password was set.");
         }
         for (var attempt = 1; ; attempt++)
@@ -400,6 +405,7 @@ sealed partial class OsdSteps(Func<OsdRunner> runner, Func<SiteClient> connect, 
     /// <summary>Uses the same engine as ordinary deployments, with one deployment that is due now.</summary>
     async Task<StepEnd> Install(int? app, ProgramDef? program, CancellationToken stop)
     {
+        if (R.State.Job.Apps.FirstOrDefault(a => a.Id == app) is { } chosen && chosen.Types.Any(t => t.AsUser)) throw new StepException($"{chosen.Name} installs as the signed-in user, but nobody is signed in during a task sequence. Deploy it to a collection instead.");
         var dir = Path.Combine(Work, "software-" + Guid.NewGuid().ToString("N")[..8]);
         PrivateFiles.CreateFolder(dir);
         var engine = new SoftwareEngine(new Machine(dir), dir, connect, Open, log);
@@ -464,6 +470,7 @@ sealed partial class OsdSteps(Func<OsdRunner> runner, Func<SiteClient> connect, 
 static class FirstRun
 {
     const string Oobe = @"SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE", Winlogon = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
+    static readonly string[] SignIn = ["SystemAutoLogon", "DefaultUserName", "DefaultPassword", "AutoLogonSID", "AutoLogonCount", "LastUsedUsername"];
 
     /// <summary>The temporary account, if it exists and is the one that Windows made a note of.</summary>
     static (string Name, string Sid)? Temporary()
@@ -481,10 +488,19 @@ static class FirstRun
         using var k = Registry.LocalMachine.OpenSubKey(Winlogon, true) ?? throw new StepException("The sign-in settings of Windows could not be opened.");
         if (k.GetValue("AutoAdminLogon")?.ToString() != "1" || !t.Name.Equals(k.GetValue("DefaultUserName") as string, StringComparison.OrdinalIgnoreCase)) return false;
         k.SetValue("AutoAdminLogon", "0");
-        foreach (var name in new[] { "SystemAutoLogon", "DefaultUserName", "DefaultPassword", "AutoLogonSID", "AutoLogonCount", "LastUsedUsername" }) k.DeleteValue(name, false);
+        foreach (var name in SignIn) k.DeleteValue(name, false);
         using (var o = Registry.LocalMachine.OpenSubKey(Oobe, true)) o?.DeleteValue("LaunchUserOOBE", false);
         log("The first-run pages of Windows were ended. The computer restarts.");
         return true;
+    }
+
+    /// <summary>For first-run pages that hang: the automatic sign-in belongs to them, whoever it is for.</summary>
+    public static void Forget()
+    {
+        using (var k = Registry.LocalMachine.OpenSubKey(Winlogon, true))
+            if (k is not null) { k.SetValue("AutoAdminLogon", "0"); foreach (var name in SignIn) k.DeleteValue(name, false); }
+        using var o = Registry.LocalMachine.OpenSubKey(Oobe, true);
+        o?.DeleteValue("LaunchUserOOBE", false);
     }
 
     public static void CleanUp(Action<string> log)

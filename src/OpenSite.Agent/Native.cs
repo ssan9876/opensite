@@ -15,6 +15,7 @@ static partial class Native
     [LibraryImport("advapi32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] public static partial bool AdjustTokenPrivileges(SafeFileHandle token, [MarshalAs(UnmanagedType.Bool)] bool none, in Privilege to, uint size, nint before, nint needed);
     [LibraryImport("kernel32.dll", EntryPoint = "QueryDosDeviceW", StringMarshalling = StringMarshalling.Utf16)] public static partial uint QueryDosDevice(string name, [Out] char[] target, uint size);
     [LibraryImport("kernel32.dll")] public static partial uint WTSGetActiveConsoleSessionId();
+    [LibraryImport("kernel32.dll")] [return: MarshalAs(UnmanagedType.Bool)] public static partial bool CloseHandle(nint h);
     [LibraryImport("wtsapi32.dll", EntryPoint = "WTSQuerySessionInformationW")] [return: MarshalAs(UnmanagedType.Bool)] public static partial bool WTSQuerySessionInformation(nint server, uint session, int kind, out nint buffer, out uint bytes);
     [LibraryImport("wtsapi32.dll")] public static partial void WTSFreeMemory(nint p);
     [LibraryImport("netapi32.dll", StringMarshalling = StringMarshalling.Utf16)] public static partial int NetGetJoinInformation(string? server, out nint name, out int status);

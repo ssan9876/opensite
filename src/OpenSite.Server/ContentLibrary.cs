@@ -58,7 +58,10 @@ public sealed class ContentLibrary(Database data, DpNotifier notifier, Notifier 
             _clean = false;
             _cleaned = DateTime.UtcNow;
             // The version before the current one stays, because distribution points may still be copying it
-            await db.ExecuteAsync("delete from content c using package p where p.id = c.package_id and c.id <> p.content_id and c.number < (select max(number) - 1 from content x where x.package_id = c.package_id)");
+            await db.ExecuteAsync("""
+                delete from content c using package p left join os_image i on i.id = p.image_id where p.id = c.package_id and c.id <> p.content_id and not c.pinned
+                    and (select count(*) from content x where x.package_id = c.package_id and x.number > c.number) >= greatest(2, coalesce(i.keep, 0))
+                """);
             var freed = Store.DeleteUnused(await db.QueryAsync<string>("select distinct manifest from content"));
             if (freed > 1 << 20) log.LogInformation("The content library freed {Size} MB", freed >> 20);
         }
@@ -115,11 +118,17 @@ public sealed class ContentLibrary(Database data, DpNotifier notifier, Notifier 
 
         await using var tx = await db.BeginTransactionAsync(stop);
         if (await db.QuerySingleOrDefaultAsync<(string? Manifest, int Number)?>("select c.manifest, coalesce((select max(number) from content x where x.package_id = p.id), 0) from package p left join content c on c.id = p.content_id where p.id = @id for update of p", new { id }, tx) is not { } old) return;
+        var number = old.Number + 1;
         if (old.Manifest != hash)
-            await db.ExecuteAsync("""
-                with c as (insert into content (package_id, number, manifest, size, files, new_bytes) values (@id, @number, @hash, @read, @count, @added) returning id)
+        {
+            // The source may hold an earlier version again
+            var known = await db.QuerySingleOrDefaultAsync<(int Id, int Number)?>("select id, number from content where package_id = @id and manifest = @hash order by number desc limit 1", new { id, hash }, tx);
+            if (known is { } k) { number = k.Number; await db.ExecuteAsync("update package set content_id = @content where id = @id", new { id, content = k.Id }, tx); }
+            else await db.ExecuteAsync("""
+                with c as (insert into content (package_id, number, manifest, size, files, new_bytes, source, editions) values (@id, @number, @hash, @read, @count, @added, @from, @editions::jsonb) returning id)
                 update package set content_id = c.id from c where package.id = @id
-                """, new { id, number = old.Number + 1, hash, read, count = files.Count, added }, tx);
+                """, new { id, number, hash, read, count = files.Count, added, from = inner.Length > 0 ? $"{source} > {inner}" : source, editions = image is null ? null : System.Text.Json.JsonSerializer.Serialize(editions, System.Text.Json.JsonSerializerOptions.Web) }, tx);
+        }
         if (image is not null) await db.ExecuteAsync("update os_image set editions = @editions::jsonb, boot_index = case when boot_index <= @count then boot_index else 1 end where id = @image", new { image, count = editions.Count, editions = System.Text.Json.JsonSerializer.Serialize(editions, System.Text.Json.JsonSerializerOptions.Web) }, tx);
         if (driver)
         {
@@ -128,7 +137,7 @@ public sealed class ContentLibrary(Database data, DpNotifier notifier, Notifier 
         }
         await db.ExecuteAsync("update package set state = 'Ready', read_bytes = @read where id = @id and state = 'Processing'", new { id, read }, tx);
         await tx.CommitAsync(stop);
-        await Database.Status(db, "Information", "Content library", old.Manifest == hash ? $"{name} was read again; nothing has changed." : $"{name}: version {old.Number + 1} is ready, {files.Count} files, {Size(read)}, of which {Size(added)} is new.");
+        await Database.Status(db, "Information", "Content library", old.Manifest == hash ? $"{name} was read again; nothing has changed." : $"{name}: version {number} is ready, {files.Count} files, {Size(read)}, of which {Size(added)} is new.");
         Manifests.Forget(hash);
         foreach (var dp in await db.QueryAsync<int>("select dp_id from package_target where package_id = @id", new { id })) notifier.Wake(dp);
         if (old.Manifest != hash) // computers that wait for these files get a new policy
@@ -149,9 +158,11 @@ public sealed class ContentLibrary(Database data, DpNotifier notifier, Notifier 
             foreach (var c in m.DistinctChunks()) if (!await Store.Verify(c.Hash, stop)) { Store.Delete(c.Hash); bad++; }
         }
         else { Store.Delete(manifest); bad++; }
-        await db.ExecuteAsync("update package set check_store = false, state = case when @bad > 0 then 'Pending' else state end where id = @id", new { id, bad });
+        // The source holds a newer version, so reading it again would not repair this one but replace it
+        var old = await db.ExecuteScalarAsync<bool>("select c.number < (select max(number) from content x where x.package_id = p.id) from package p join content c on c.id = p.content_id where p.id = @id", new { id });
+        await db.ExecuteAsync("update package set check_store = false, state = case when @bad = 0 then state when @old then 'Failed' else 'Pending' end, error = case when @bad > 0 and @old then @lost else error end where id = @id", new { id, bad, old, lost = "This earlier version is damaged in the content library. Use another version, or update the content from its source." });
         await db.ExecuteAsync("insert into dp_content (dp_id, package_id, validated_at) select t.dp_id, t.package_id, now() from package_target t join distribution_point d on d.id = t.dp_id and d.built_in where t.package_id = @id on conflict (dp_id, package_id) do update set validated_at = now()", new { id });
-        await Database.Status(db, bad > 0 ? "Warning" : "Information", "Content library", bad > 0 ? $"{name}: {bad} damaged parts were found in the content library. The package source is read again to replace them." : $"{name}: the content library copy is good.");
+        await Database.Status(db, bad > 0 ? "Warning" : "Information", "Content library", bad > 0 ? $"{name}: {bad} damaged parts were found in the content library. {(old ? "This is an earlier version, so they cannot be read from the source again." : "The package source is read again to replace them.")}" : $"{name}: the content library copy is good.");
     }
 
     /// <summary>Folders that packages may come from. Everything else on the server is off limits, whoever asks.</summary>

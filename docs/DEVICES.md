@@ -27,6 +27,10 @@ and so does taking computers out of a protected collection. Computers can still 
 
 "Does not have" skips devices that have not sent inventory yet. If a rule fails, the collection keeps its members and shows an error.
 
+## Several devices at once
+
+Hold Ctrl or Shift to select more devices, or press Ctrl+A. Then add them to a collection, collect inventory, block or delete them together.
+
 ## Active Directory
 
 **Administration > Active Directory Domains > Connect Domain** needs a domain controller and an ordinary account that can read the directory.

@@ -51,3 +51,5 @@ table.plain { table-layout: auto; min-width: 0 } .plain th { padding: 5px 8px; f
 .welcome > aside::before { content: ""; position: absolute; width: 520px; height: 520px; right: -230px; bottom: -210px; border: 64px solid #ffffff0d; border-top-color: transparent; border-radius: 50%; transform: rotate(45deg) }
 .splash { text-align: center; color: var(--dim) } .splash p { margin-top: 12px }
 @media (max-width: 760px) { .welcome { grid-template: auto 1fr / 1fr } .welcome > aside { padding: 24px } .welcome aside p, .welcome aside small { display: none } .welcome .brand .wordmark { font-size: 24px } .welcome > .signin { align-self: start } }
+
+.recovery { font-size: 1.25rem; letter-spacing: .04em; user-select: all; }

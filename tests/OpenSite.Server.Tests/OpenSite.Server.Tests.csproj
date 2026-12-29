@@ -10,8 +10,10 @@
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
     <Compile Include="../../src/OpenSite.Agent/SoftwareEngine.cs" Link="SoftwareEngine.cs" />
+    <Compile Include="../../src/OpenSite.Agent/UpdateEngine.cs" Link="UpdateEngine.cs" />
     <Compile Include="../../src/OpenSite.Agent/OsdRunner.cs" Link="OsdRunner.cs" />
     <Compile Include="../../src/OpenSite.Agent/Unattend.cs" Link="Unattend.cs" />
+    <Compile Include="../../src/OpenSite.Agent/SetupFiles.cs" Link="SetupFiles.cs" />
     <Compile Include="../../src/OpenSite.Agent/Firmware.cs" Link="Firmware.cs" />
     <Compile Include="../../src/OpenSite.Agent/Native.cs" Link="Native.cs" />
     <None Update="data/*" CopyToOutputDirectory="PreserveNewest" />

@@ -148,7 +148,17 @@ static class OsdHost
     /// <summary>Returns false if the computer is about to restart.</summary>
     public static async Task<bool> Resume(Action installCenter, CancellationToken stop)
     {
-        while (!OsdSteps.SetupFinished) await Task.Delay(2000, stop);
+        // First-run pages that hang are ended once. If that does not help, waiting is all that is left.
+        var ended = Path.Combine(Path.GetDirectoryName(StatePath)!, "setup-ended");
+        var late = Environment.TickCount64 + (long)TimeSpan.FromMinutes(30).TotalMilliseconds;
+        while (!OsdSteps.SetupFinished)
+        {
+            await Task.Delay(2000, stop);
+            if (Environment.TickCount64 < late || File.Exists(ended) || !OsdSteps.EndStuckSetup(Log.Write)) continue;
+            File.WriteAllText(ended, "");
+            OsdSteps.Reboot();
+            return false;
+        }
         OsdState state;
         try { state = JsonSerializer.Deserialize(await File.ReadAllBytesAsync(StatePath, stop), OsdJson.Default.OsdState)!; }
         catch (JsonException e) { Log.Write("The saved task sequence cannot be read: " + e.Message); File.Move(StatePath, StatePath + ".bad", true); return true; }
@@ -213,6 +223,16 @@ static class OsdHost
         if (!OsdSteps.FromMemory) { runner["OSDrive"] = Drive; runner["EfiDrive"] = null; } // the letters from Windows PE mean nothing here
         Save(runner.State);
         var sending = report.Run();
+        using var showing = new CancellationTokenSource();
+        var window = OsdSteps.MiniWindows ? null : new ProgressWindow(OsdSteps.Folder(state));
+        var shown = window is null ? Task.CompletedTask : Task.Run(async () =>
+        {
+            while (!showing.IsCancellationRequested)
+            {
+                window.Update(report.Shown(state.Job.Name), report.Log);
+                try { await Task.Delay(1000, showing.Token); } catch (OperationCanceledException) { }
+            }
+        }, CancellationToken.None);
         RunEnd end;
         string? error = null;
         try { end = await runner.Run(cancel.Token); error = runner.Error; }
@@ -220,6 +240,9 @@ static class OsdHost
         if (end == RunEnd.Restart && !Firmware.StartWindowsNext(OsdSteps.FromMemory ? runner["EfiDrive"] : null)) report.Log("The firmware could not be told to start from the disk. If the computer starts from the network or a USB stick again, change its boot order.");
         report.Log(end switch { RunEnd.Succeeded => "The task sequence is finished.", RunEnd.Restart => "Restarting.", _ => error ?? "Failed." });
         await report.Finish(end, error, sending, stop);
+        showing.Cancel();
+        await shown;
+        if (end != RunEnd.Restart) window?.Close(); // otherwise it stays until Windows shuts down
         if (end != RunEnd.Restart) Clean(OsdSteps.Folder(runner.State));
         return (end, error);
     }
@@ -371,6 +394,7 @@ static class OsdHost
         string Mask(string text) { foreach (var h in hidden) text = text.Replace(h, "***"); return text; }
         void Wake() { try { _wake.Release(); } catch (SemaphoreFullException) { } }
         public void Step(int number, string name) { lock (_gate) { (_step, _name, _detail, _percent, _changed) = (number, name, "", null, true); } Wake(); }
+        public SetupProgress Shown(string title) { lock (_gate) return new(title, _step, Steps, Mask(_detail.Length > 0 ? $"{_name}: {_detail}" : _name), _percent); }
         public void Progress(int? percent, string? detail) { lock (_gate) { if (percent == _percent && detail == _detail) return; (_percent, _detail, _changed) = (percent, detail ?? "", true); } }
 
         public async Task Run()

@@ -14,7 +14,7 @@ public sealed record RenewResponse(byte[] Certificate);
 public sealed record CheckIn(string Nonce, string AgentVersion, string Name, string? Domain, string? User, string[] Addresses, long[] Completed, string? AdSite = null, string? UpgradeProblem = null);
 public sealed record AgentAction(long Id, string Type);
 /// <summary>Upgrade is a signed ProgramUpdate, present when this agent is old. Agents start it at a random moment within so many minutes.</summary>
-public sealed record Policy(Guid DeviceId, string Nonce, int CheckInMinutes, int InventoryHours, AgentAction[] Actions, SoftwarePolicy? Software = null, SignedPolicy? Upgrade = null, int UpgradeWithin = 0);
+public sealed record Policy(Guid DeviceId, string Nonce, int CheckInMinutes, int InventoryHours, AgentAction[] Actions, SoftwarePolicy? Software = null, SignedPolicy? Upgrade = null, int UpgradeWithin = 0, UpdatePolicy? Updates = null);
 public sealed record SignedPolicy(byte[] Payload, byte[] Signature, byte[] Certificate);
 
 /// <summary>Inventory class name to rows; each row is an object of simple values.</summary>
@@ -38,7 +38,7 @@ public sealed record ContentLocation(string Host, int Port, Guid? DpId);
 
 public static class ActionTypes
 {
-    public const string Policy = "policy", Inventory = "inventory";
+    public const string Policy = "policy", Inventory = "inventory", Updates = "updates";
 }
 
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
@@ -46,7 +46,8 @@ public static class ActionTypes
 [JsonSerializable(typeof(CheckIn)), JsonSerializable(typeof(Policy)), JsonSerializable(typeof(SignedPolicy)), JsonSerializable(typeof(InventoryReport)), JsonSerializable(typeof(ErrorResponse))]
 [JsonSerializable(typeof(ProgramUpdate)), JsonSerializable(typeof(Manifest)), JsonSerializable(typeof(ContentTicket)), JsonSerializable(typeof(DpEnrollRequest)), JsonSerializable(typeof(DpPolicy)), JsonSerializable(typeof(DpCheckIn))]
 [JsonSerializable(typeof(OsdAsk)), JsonSerializable(typeof(OsdOffers)), JsonSerializable(typeof(OsdStart)), JsonSerializable(typeof(OsdJob)), JsonSerializable(typeof(OsdProgress)), JsonSerializable(typeof(OsdSecretRequest)), JsonSerializable(typeof(OsdSecret))]
-[JsonSerializable(typeof(OsdBegin)), JsonSerializable(typeof(OsdUpload)), JsonSerializable(typeof(OsdCaptured))]
+[JsonSerializable(typeof(RecoveryKey)), JsonSerializable(typeof(OsdBegin)), JsonSerializable(typeof(OsdUpload)), JsonSerializable(typeof(OsdCaptured))]
+[JsonSerializable(typeof(UpdateReport)), JsonSerializable(typeof(UpdatePolicy))]
 [JsonSerializable(typeof(OsdDevices)), JsonSerializable(typeof(OsdDrivers))]
 [JsonSerializable(typeof(BootConfig)), JsonSerializable(typeof(PxeQuestion)), JsonSerializable(typeof(PxeAnswer))]
 [JsonSerializable(typeof(SoftwareReport)), JsonSerializable(typeof(ContentRequest)), JsonSerializable(typeof(ContentAccess)), JsonSerializable(typeof(SoftwarePolicy))]

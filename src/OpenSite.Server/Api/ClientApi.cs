@@ -69,7 +69,9 @@ public static class ClientApi
             var settings = await db.QuerySingleAsync<(int CheckIn, int Inventory)>("select check_in_minutes, inventory_hours from client_settings");
             var actions = (await db.QueryAsync<(long Id, string Type)>("update device_action set delivered_at = now() where device_id = @Id and completed_at is null returning id, type", new { me.Id })).Select(a => new AgentAction(a.Id, a.Type)).ToArray();
             var (newer, within) = await Upgrades.Agent(db, me.Id, r.AgentVersion, pki);
-            return Results.Ok(Trust.Sign(new(me.Uid, r.Nonce, settings.CheckIn, settings.Inventory, actions, await SoftwareCatalog.For(db, me.Id), newer, within), pki.SigningCertificate));
+            var software = await SoftwareCatalog.For(db, me.Id);
+            var updates = await UpdateCatalog.For(db, me.Id, software.Windows, software.RestartMinutes);
+            return Results.Ok(Trust.Sign(new(me.Uid, r.Nonce, settings.CheckIn, settings.Inventory, actions, software, newer, within, updates), pki.SigningCertificate));
         });
 
         mp.MapPost("/software", async (SoftwareReport r, HttpContext c, Database data) =>
@@ -83,6 +85,14 @@ public static class ClientApi
                         and (exists (select 1 from collection_target t where t.collection_id = d.collection_id and t.device_id = @id) or exists (select 1 from deployment_status o where o.deployment_id = d.id and o.device_id = @id))
                     on conflict (deployment_id, device_id) do update set run_no = excluded.run_no, state = excluded.state, code = excluded.code, message = excluded.message, changed_at = excluded.changed_at where excluded.run_no >= s.run_no
                     """, new { id, s.Deployment, s.RunNo, s.State, s.Code, message = Inventory.Text(s.Message, 1000), at = s.At.UtcDateTime });
+            return Results.NoContent();
+        });
+
+        mp.MapPost("/updates", async (UpdateReport r, HttpContext c, Database data, Notifier notifier) =>
+        {
+            if (r.Needed is not { Length: <= 1000 } || r.Results is not { Length: <= 1000 }) return Auth.Problem(400, "The report is not valid.");
+            await using var db = await data.Open();
+            if (await UpdateCatalog.Report(db, c.Device().Id, r)) notifier.Wake(c.Device().Id); // the orders for what is new
             return Results.NoContent();
         });
 

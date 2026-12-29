@@ -40,6 +40,18 @@ installed products or a script, combined with all, any or none. The site checks 
 **Variables** go into settings as `%Name%`. The sequence knows `Model`, `Manufacturer`, `SerialNumber`, `ComputerName`, `MacAddress`, `Architecture`, `OSDrive` and `InWinPE`.
 Your own come from the step Set Variable, or from **Device Variables** and **Collection Variables**. A step wins over the device, and the device over its collections. Hidden values stay out of logs.
 
+**In the new Windows** a window over the sign-in screen shows the current step until the sequence has finished.
+
+- **Apply Network Settings** gives the computer a fixed address, or DHCP again. If it cannot reach the site afterwards, it goes back to DHCP and the step fails.
+- **Enable BitLocker** needs a TPM. The recovery password is saved at the site before anything is encrypted. Read it under **Assets and Compliance > BitLocker Recovery Keys**;
+  that needs its own permission, and the audit log records it. The key stays there after the device is deleted.
+- **Install Windows Updates:** see [Windows updates](UPDATES.md).
+
+## Versions of an image
+
+**Update Content** makes a new version if the file has changed. Three versions are kept unless you change that in Properties, and only the parts that differ need space.
+**Versions** lists them: go back to an earlier one, write a note, or mark one to always keep. Task sequences always use the current version.
+
 ## Drivers
 
 1. Download the maker's driver package for administrators and extract it, so that there are `.inf` files.
@@ -90,8 +102,8 @@ Starting from the network has no protection by its nature: another machine on th
 - **Sysprep fails while capturing:** the log names the reason. Usually it is an app from the Store that was installed or updated for one user only.
 - **The task sequence fails:** the message stays on the screen for 5 minutes. The log is in the console; on an installed computer also in `C:\Program Files\OpenSite Agent\osd.log`.
 - **The new Windows stops at "Why did my PC restart?" or a black screen:** the agent did not start during the first start of Windows, so nothing ended the first-run pages.
-  It has 3 minutes for that. Restarting may not help; install the computer again, and look for "OpenSite Agent" in the System event log if it happens again.
+  Windows starts the agent a second time at the end of its setup, and after 30 minutes the agent ends pages that are stuck and restarts. Wait that long. If nothing happens, look for "OpenSite Agent" in the System event log and install the computer again.
 - **An account "defaultuser0" exists for a short time:** Windows makes it for its first-run pages. The agent ends them, restarts once and deletes the account.
 - **Allow a command prompt after a failure** in Deployment Settings helps while testing.
 
-Not built: a progress window in the installed Windows (Monitoring shows the progress), steps for BitLocker and network settings, and WMI conditions.
+Not built: WMI conditions.

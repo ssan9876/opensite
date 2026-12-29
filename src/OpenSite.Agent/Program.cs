@@ -177,6 +177,7 @@ int Uninstall()
     Sc("delete", Service);
     AgentState.Load()?.DeleteKey();
     UninstallCenter();
+    WindowsUpdates.Switch(false);
     try { Directory.Delete(Path.Combine(Path.GetDirectoryName(target)!, "software"), true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     foreach (var f in new[] { "agent.json", "agent.log", "agent.log.old", "upgrade.txt" }) File.Delete(Path.Combine(Path.GetDirectoryName(target)!, f));
     try { File.Delete(target); Directory.Delete(Path.GetDirectoryName(target)!); }

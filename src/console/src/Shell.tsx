@@ -54,12 +54,13 @@ export function Shell({ me, site, signOut, reloadSite }: { me: Me; site: any; si
   const path = trail(at), node = path[path.length - 1], ws = path[0]
   const [open, setOpen] = useState(() => new Set(['site-config', 'client-install', 'security', 'system-status', 'osd', 'appmgmt']))
   const [rows, setRows] = useState<any[] | null>(null), [error, setError] = useState(''), [sel, setSel] = useState<any>(null)
+  const [picked, setPicked] = useState<Set<any>>(new Set())
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null), [dialog, setDialog] = useState<ReactNode>(null)
   const [navW, navSplit] = useSplit('nav', 270, 'x', 180, 480), [detH, detSplit] = useSplit('detail', 230, 'y', 110, 520)
-  const go = (id: string) => { if (id !== at) { setRows(null); setSel(null); setError(''); setAt(id); location.hash = '/' + id } }
+  const go = (id: string) => { if (id !== at) { setRows(null); setSel(null); setPicked(new Set()); setError(''); setAt(id); location.hash = '/' + id } }
   const load = useCallback(async () => {
     if (!node.load || !visible(node, me)) return
-    try { const r = await node.load(); setRows(r); setSel((s: any) => (s && r.find(x => x.id === s.id)) ?? null); setError('') } catch (e: any) { setError(e.message) }
+    try { const r = await node.load(); setRows(r); setPicked(o => { const n = r.filter(x => o.has(x.id)).map(x => x.id); return n.length === o.size ? o : new Set(n) }); setSel((s: any) => (s && r.find(x => x.id === s.id)) ?? null); setError('') } catch (e: any) { setError(e.message) }
   }, [at])
   useEffect(() => { let live = true; if (live) load(); return () => { live = false } }, [load])
   useEffect(() => { if (!node.poll) return; const t = setInterval(() => { if (!document.hidden) load() }, node.poll * 1000); return () => clearInterval(t) }, [load])
@@ -75,8 +76,10 @@ export function Shell({ me, site, signOut, reloadSite }: { me: Me; site: any; si
   const close = () => setDialog(null)
   const password = () => setDialog(<ChangePassword onClose={close} onChanged={() => {}} />)
   const after = () => { load(); if (at === 'sites') reloadSite() }
-  const reason = (a: Action): string | false => a.onRow && !sel ? 'Select an item first' : !can(me, a.needs) ? 'You do not have permission' : (a.blocked?.(sel, me) || false)
-  const run = (a: Action) => { if (!reason(a)) setDialog(a.dialog(sel, close, after, me)) }
+  const several = !!node.actions?.some(a => a.many), many = rows?.filter(r => picked.has(r.id)) ?? []
+  const pick = (r: any) => { setSel(r); setPicked(new Set(r ? [r.id] : [])) }
+  const reason = (a: Action): string | false => a.onRow && !sel ? 'Select an item first' : a.onRow && many.length > 1 && !a.many ? 'Works on one item at a time' : !can(me, a.needs) ? 'You do not have permission' : (many.length > 1 && a.many ? many.map(r => a.blocked?.(r, me) || false).every(Boolean) && a.blocked!(sel, me) : a.blocked?.(sel, me) || false)
+  const run = (a: Action) => { if (!reason(a)) setDialog(a.onRow && a.many && many.length > 1 ? a.many(many.filter(r => !a.blocked?.(r, me)), close, after) : a.dialog(sel, close, after, me)) }
   const actions = node.actions ?? [], groups = [...new Set(actions.map(a => a.group))]
   const main = actions.find(a => a.primary)
   const rowMenu = (): MenuItem[] => [...actions.filter(a => a.onRow).map(a => ({ label: a.label, icon: a.icon, disabled: reason(a), run: () => run(a) })), { label: 'Refresh', icon: 'refresh', run: load }]
@@ -95,9 +98,9 @@ export function Shell({ me, site, signOut, reloadSite }: { me: Me; site: any; si
         <div className="crumbs" aria-label="Location">{path.map((p, i) => <span key={p.id}>{i > 0 && <i aria-hidden="true">▸</i>}<button type="button" onClick={() => go(p.id)}>{p.label}</button></span>)}</div>
         {node.load ? !visible(node, me) ? wait('You do not have permission to view this.') : <>
           {error ? <div className="list"><p className="banner error" role="alert">{error}</p><button type="button" onClick={load}>Try again</button></div> : !rows ? wait('Loading…')
-            : <ListView key={at} label={node.label} columns={node.columns!} rows={rows} selected={sel} onSelect={setSel} onOpen={main && (() => run(main))} onMenu={(x, y) => setMenu({ x, y, items: rowMenu() })} empty="There are no items to show." />}
+            : <ListView key={at} label={node.label} columns={node.columns!} rows={rows} selected={sel} picked={several ? picked : undefined} onPick={several ? (ids, active) => { setPicked(new Set(ids)); setSel(active) } : undefined} onSelect={pick} onOpen={main && (() => run(main))} onMenu={(x, y) => setMenu({ x, y, items: rowMenu() })} empty="There are no items to show." />}
           <div className="split h" aria-label="Resize details" {...detSplit} />
-          <section className="detail" aria-label="Details">{sel ? <Details node={node} row={sel} /> : wait('Select an item to see its details.')}</section>
+          <section className="detail" aria-label="Details">{many.length > 1 ? <><h2>{many.length} items selected</h2><div className="panel"><p>{many.slice(0, 50).map(r => node.title!(r)).join(', ')}{many.length > 50 && ' and more'}</p></div></> : sel ? <Details node={node} row={sel} /> : wait('Select an item to see its details.')}</section>
         </> : <div className="overview"><h1><Icon name={node.icon} size={26} />{node.label}</h1><ul>{node.children!.filter(n => visible(n, me)).map(n => <li key={n.id}><button type="button" onClick={() => { setOpen(o => new Set(o).add(n.id)); go(n.id) }}><Icon name={n.icon} size={26} /><span><strong>{n.label}</strong>{n.children && <small>{n.children.filter(x => visible(x, me)).map(x => x.label).join(', ')}</small>}</span></button></li>)}</ul></div>}
       </main>
       <footer className="status"><span>{error ? 'Not connected' : 'Ready'}</span><span>{me.roles.join(', ')}{me.limits && `, limited to ${me.limits.join(', ')}`}</span><span>Version {site?.version}</span></footer>

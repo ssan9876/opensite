@@ -8,14 +8,15 @@ Windows agent (x64 and Arm64), hardware and software inventory, device collectio
 content library, Windows and Linux distribution points, boundary groups; applications, packages, deployments,
 maintenance windows and Software Center; network boot (PXE), boot and operating system images,
 task sequence editor, drivers, boot media and image capture; backup and restore, agents and distribution points that upgrade themselves,
-administrators limited to certain collections, user collections, repeating deployments.
-**Not yet proven:** real hardware, and capturing a real Windows. Windows 11 was installed only in an emulated lab. Do not use task sequences on computers you need.
+administrators limited to certain collections, user collections, repeating deployments, software for the signed-in user; Windows updates with rings and approvals; BitLocker with recovery keys.
+**Not yet proven:** real hardware, and capturing a real Windows. Windows 11 was installed only in an emulated lab, and nobody has yet watched OpenSite install a Windows update, install software as the signed-in user, or switch on BitLocker. Do not use task sequences on computers you need.
 
 - [Install guide](docs/INSTALL.md)
 - [Running a site: backup, upgrade, permissions, size](docs/ADMIN.md)
 - [Agents, collections and Active Directory](docs/DEVICES.md)
 - [Content and distribution points](docs/CONTENT.md)
 - [Applications and deployments](docs/SOFTWARE.md)
+- [Windows updates](docs/UPDATES.md)
 - [Installing and capturing Windows](docs/IMAGING.md)
 - [Third-party software](docs/THIRD-PARTY.md)
 - Build: .NET 10 SDK and Node 24, then `bash packaging/build.sh`. Linux packages: `packaging/linux/package.sh`.

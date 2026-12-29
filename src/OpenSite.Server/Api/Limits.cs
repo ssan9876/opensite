@@ -23,7 +23,7 @@ public sealed record LimitRule(Limit Limit);
 public static class Limits
 {
     /// <summary>All that a limited administrator can ever do. The rest concerns the whole site.</summary>
-    static readonly string[] Possible = [Permissions.DeviceRead, Permissions.DeviceManage, Permissions.AppRead, Permissions.AppDeploy, Permissions.OsdRead, Permissions.OsdDeploy, Permissions.MonitoringRead, Permissions.SiteRead];
+    static readonly string[] Possible = [Permissions.DeviceRead, Permissions.DeviceManage, Permissions.AppRead, Permissions.AppDeploy, Permissions.UpdateRead, Permissions.OsdRead, Permissions.OsdDeploy, Permissions.MonitoringRead, Permissions.SiteRead];
     public static string[] Reduce(string[] held) => Possible.Where(p => Permissions.Has(held, p)).ToArray();
 
     public static RouteHandlerBuilder Limited(this RouteHandlerBuilder b, Limit limit) => b.WithMetadata(new LimitRule(limit));

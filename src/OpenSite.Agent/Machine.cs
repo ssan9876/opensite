@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Text;
 using Microsoft.Win32;
 using OpenSite.Protocol;
@@ -24,13 +25,40 @@ sealed class Machine(string dir) : IMachine
         return new(Environment.OSVersion.Version.Build, RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "Arm64" : "x64", k?.GetValue("InstallationType") as string is { } t && t != "Client", memory, new DriveInfo(Path.GetPathRoot(System32)!).AvailableFreeSpace >> 20);
     }
 
-    public async Task<bool> Detect(DetectionRule r, CancellationToken ct)
+    public string? User { get { using var token = Sessions.AnyUser(); return token is null ? null : Sessions.Sid(token).Value; } }
+
+    static Microsoft.Win32.SafeHandles.SafeFileHandle Person() => Sessions.AnyUser() ?? throw new InvalidOperationException("The user has signed out.");
+
+    /// <summary>The agent's folder is closed to users. This opens one folder or file in it for reading.</summary>
+    static void Show(string path, System.Security.Principal.SecurityIdentifier sid)
     {
+        if (Directory.Exists(path))
+        {
+            var folder = new DirectoryInfo(path);
+            var acl = folder.GetAccessControl();
+            acl.AddAccessRule(new(sid, FileSystemRights.ReadAndExecute, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+            folder.SetAccessControl(acl);
+        }
+        else
+        {
+            var file = new FileInfo(path);
+            var acl = file.GetAccessControl();
+            acl.AddAccessRule(new(sid, FileSystemRights.ReadAndExecute, AccessControlType.Allow));
+            file.SetAccessControl(acl);
+        }
+    }
+
+    public async Task<bool> Detect(DetectionRule r, bool user, CancellationToken ct)
+    {
+        using var token = user ? Person() : null;
+        var sid = token is null ? null : Sessions.Sid(token);
         switch (r.Kind)
         {
             case "file":
             {
-                var path = Environment.ExpandEnvironmentVariables(r.Path);
+                var path = token is null ? Environment.ExpandEnvironmentVariables(r.Path) : Sessions.Expand(token, r.Path);
+                // People can change their own variables. That must not make the computer sign in to a server of their choice
+                if (path.StartsWith(@"\\") && !r.Path.StartsWith(@"\\")) throw new InvalidOperationException("A variable of the signed-in user leads to a network path.");
                 if (r.Test == "exists") return File.Exists(path) || Directory.Exists(path);
                 if (!File.Exists(path)) return false;
                 var v = FileVersionInfo.GetVersionInfo(path);
@@ -38,6 +66,7 @@ sealed class Machine(string dir) : IMachine
             }
             case "registry":
             {
+                if (sid is not null && r.Path.StartsWith(@"HKCU\")) r = r with { Path = $@"HKU\{sid}\{r.Path[5..]}" };
                 var i = r.Path.IndexOf('\\');
                 using var root = RegistryKey.OpenBaseKey(r.Path[..i] switch { "HKLM" => RegistryHive.LocalMachine, "HKCR" => RegistryHive.ClassesRoot, "HKU" => RegistryHive.Users, _ => throw new InvalidDataException("Unknown registry root.") }, r.Wow64 ? RegistryView.Registry32 : RegistryView.Registry64);
                 using var key = root.OpenSubKey(r.Path[(i + 1)..].TrimEnd('\\'));
@@ -47,10 +76,11 @@ sealed class Machine(string dir) : IMachine
                 return value is not null && (r.Test == "exists" || (r.Test == "version" ? AtLeast(value, r.Value) : string.Equals(value, r.Value, StringComparison.OrdinalIgnoreCase)));
             }
             case "msi":
-                foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
+                foreach (var (hive, view, at) in new[] { (RegistryHive.LocalMachine, RegistryView.Registry64, ""), (RegistryHive.LocalMachine, RegistryView.Registry32, ""), (RegistryHive.Users, RegistryView.Registry64, sid + @"\") })
                 {
-                    using var root = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
-                    using var key = root.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\" + r.Path);
+                    if (hive == RegistryHive.Users && sid is null) continue;
+                    using var root = RegistryKey.OpenBaseKey(hive, view);
+                    using var key = root.OpenSubKey(at + @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\" + r.Path);
                     if (key?.GetValue("WindowsInstaller") is 1 && (r.Test == "exists" || AtLeast(key.GetValue("DisplayVersion") as string ?? "", r.Value))) return true;
                 }
                 return false;
@@ -60,6 +90,13 @@ sealed class Machine(string dir) : IMachine
                 await File.WriteAllTextAsync(file, r.Path, new UTF8Encoding(true), ct); // Windows PowerShell needs the mark to read UTF-8
                 try
                 {
+                    if (token is not null)
+                    {
+                        // Its output cannot be read from here, so the exit code says whether there was any
+                        Show(file, sid!);
+                        var code = await Sessions.Run(token, $"\"{PowerShell}\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"& {{ try {{ $o = & '{file.Replace("'", "''")}' | Out-String }} catch {{ exit 1 }}; if ($o.Trim()) {{ exit 10 }}; exit 0 }}\"", System32, TimeSpan.FromMinutes(5), ct);
+                        return code is 0 or 10 ? code == 10 : throw new InvalidOperationException($"The script failed for the signed-in user, code {code}.");
+                    }
                     using var p = Process.Start(new ProcessStartInfo(PowerShell) { ArgumentList = { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file }, WorkingDirectory = System32, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true })!;
                     p.StandardInput.Close();
                     using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -113,8 +150,17 @@ sealed class Machine(string dir) : IMachine
         };
     }
 
-    public async Task<int> Run(string command, string folder, TimeSpan limit, CancellationToken ct)
+    public async Task<int> Run(string command, string folder, TimeSpan limit, bool user, CancellationToken ct)
     {
+        if (user)
+        {
+            using var token = Person();
+            Show(folder, Sessions.Sid(token));
+            var (its, rest) = Parse(Sessions.Expand(token, command), folder);
+            try { return await Sessions.Run(token, $"\"{its}\" {rest}", folder, limit, ct); }
+            catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode is 2 or 3) { throw new InvalidOperationException($"{Path.GetFileName(its)} was not found. Paths with spaces need quotation marks."); }
+            catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 740) { throw new InvalidOperationException($"{Path.GetFileName(its)} needs administrator rights, so it cannot run as the signed-in user."); }
+        }
         var (file, arguments) = Parse(command, folder);
         Process p;
         try { p = Process.Start(new ProcessStartInfo(file, arguments) { WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true })!; }

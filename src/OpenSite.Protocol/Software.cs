@@ -7,8 +7,8 @@ namespace OpenSite.Protocol;
 public sealed record DetectionRule(string Kind, string Path, string? Name, string Test, string? Value, bool Wow64);
 /// <summary>Null means "does not matter". Edition is workstation or server.</summary>
 public sealed record AppRequirements(int? MinBuild, string[]? Architectures, string? Edition, int? MinMemoryMb, int? MinDiskMb);
-/// <summary>HasContent without a Manifest means that the site is still reading the files.</summary>
-public sealed record AppType(int Id, string Name, bool HasContent, string? Manifest, long Size, string Install, string? Uninstall, int TimeoutMinutes, int[] SuccessCodes, int[] RestartCodes, DetectionRule[] Detection, AppRequirements Needs);
+/// <summary>AsUser: commands and detection run as the signed-in user, without administrator rights. HasContent without a Manifest means that the site is still reading the files.</summary>
+public sealed record AppType(int Id, string Name, bool HasContent, string? Manifest, long Size, string Install, string? Uninstall, int TimeoutMinutes, int[] SuccessCodes, int[] RestartCodes, DetectionRule[] Detection, AppRequirements Needs, bool AsUser = false);
 public sealed record AppLink(int App, bool Uninstall);
 /// <summary>Types are in order of preference. Supersedes also lists what the replaced applications replaced.</summary>
 public sealed record AppDef(int Id, string Name, string Publisher, string Version, string Description, AppType[] Types, int[] Needs, AppLink[] Supersedes);

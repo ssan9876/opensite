@@ -7,7 +7,9 @@ using OpenSite.Protocol;
 namespace OpenSite.Server.Api;
 
 /// <summary>Inner is a file inside an ISO, such as sources/install.wim.</summary>
-public sealed record ImageInput(string? Name, string? Description, string? Source, string? Inner, int? BootIndex, int[]? DpIds, int[]? GroupIds);
+public sealed record ImageInput(string? Name, string? Description, string? Source, string? Inner, int? BootIndex, int[]? DpIds, int[]? GroupIds, int? Keep = null);
+/// <summary>Null keeps what was saved.</summary>
+public sealed record VersionInput(string? Note, bool? Pinned);
 /// <summary>Secrets are keyed "step/setting". Left out means unchanged; an empty text removes one.</summary>
 public sealed record SequenceInput(string? Name, string? Description, int BootImageId, OsdStep[]? Steps, Dictionary<string, string>? Secrets);
 /// <summary>Start: network, windows or both. AnyTime: from Windows also outside maintenance windows. ConfirmDevices must repeat the number of computers that a required deployment will erase.</summary>
@@ -42,15 +44,15 @@ public static class OsdApi
         api.MapGet("/images/{kind}", async (string kind, Database data) =>
         {
             await using var db = await data.Open();
-            return (await db.QueryAsync<(int Id, int Package, string Name, string Description, int BootIndex, string Editions, string Source, string Inner, string Status, string Error, long ReadBytes, string CreatedBy, DateTime CreatedAt, int? Number, long? Size, int Targets, int Complete, int Failed, string[] Sequences)>("""
-                select i.id, p.id, i.name, i.description, i.boot_index, i.editions::text, p.source, p.inner_path, p.state, p.error, p.read_bytes, i.created_by, i.created_at, c.number, c.size, coalesce(t.targets, 0), coalesce(t.complete, 0), coalesce(t.failed, 0),
+            return (await db.QueryAsync<(int Id, int Package, string Name, string Description, int BootIndex, string Editions, string Source, string Inner, string Status, string Error, long ReadBytes, string CreatedBy, DateTime CreatedAt, int? Number, int Keep, int Versions, long? Size, int Targets, int Complete, int Failed, string[] Sequences)>("""
+                select i.id, p.id, i.name, i.description, i.boot_index, i.editions::text, p.source, p.inner_path, p.state, p.error, p.read_bytes, i.created_by, i.created_at, c.number, i.keep, (select count(*)::int from content x where x.package_id = p.id), c.size, coalesce(t.targets, 0), coalesce(t.complete, 0), coalesce(t.failed, 0),
                     array(select s.name from task_sequence s where s.boot_image_id = i.id or exists (select 1 from task_sequence_use u where u.sequence_id = s.id and u.image_id = i.id) order by 1)
                 from os_image i join package p on p.image_id = i.id left join content c on c.id = p.content_id
                     left join (select package_id, count(*)::int as targets, (count(*) filter (where state in ('Complete', 'Validating')))::int as complete, (count(*) filter (where state = 'Failed'))::int as failed from package_status group by 1) t on t.package_id = p.id
                 where i.kind = @kind order by i.name
                 """, new { kind })).Select(i => new
             {
-                i.Id, packageId = i.Package, i.Name, i.Description, i.BootIndex, editions = JsonSerializer.Deserialize<WimEdition[]>(i.Editions, JsonSerializerOptions.Web), i.Source, i.Inner, i.Status, i.Error, i.ReadBytes, i.CreatedBy, i.CreatedAt, version = i.Number, i.Size, i.Targets, i.Complete, i.Failed, i.Sequences
+                i.Id, packageId = i.Package, i.Name, i.Description, i.BootIndex, editions = JsonSerializer.Deserialize<WimEdition[]>(i.Editions, JsonSerializerOptions.Web), i.Source, i.Inner, i.Status, i.Error, i.ReadBytes, i.CreatedBy, i.CreatedAt, version = i.Number, i.Keep, i.Versions, i.Size, i.Targets, i.Complete, i.Failed, i.Sequences
             });
         }).Needs(Permissions.OsdRead).Limited(Limit.Open);
 
@@ -95,6 +97,55 @@ public static class OsdApi
             return Results.NoContent();
         }).Needs(Permissions.OsdManage);
 
+        api.MapGet("/images/{kind}/{id:int}/versions", async (string kind, int id, Database data) =>
+        {
+            await using var db = await data.Open();
+            return (await db.QueryAsync<(int Number, bool Current, long Size, long New, string Source, string? Editions, string Note, bool Pinned, DateTime At)>("""
+                select c.number, c.id = p.content_id, c.size, c.new_bytes, c.source, c.editions::text, c.note, c.pinned, c.created_at from content c join package p on p.id = c.package_id join os_image i on i.id = p.image_id where i.id = @id and i.kind = @kind order by c.number desc
+                """, new { id, kind })).Select(v => new { v.Number, v.Current, v.Size, newBytes = v.New, v.Source, editions = JsonSerializer.Deserialize<WimEdition[]>(v.Editions ?? "[]", JsonSerializerOptions.Web), v.Note, v.Pinned, createdAt = v.At });
+        }).Needs(Permissions.OsdRead).Limited(Limit.Open);
+
+        api.MapPut("/images/{kind}/{id:int}/versions/{number:int}", async (string kind, int id, int number, VersionInput r, HttpContext c, Database data) =>
+        {
+            if (r.Note?.Length > 500) return Auth.Problem(400, "The note can have up to 500 characters.");
+            await using var db = await data.Open();
+            if (await db.ExecuteScalarAsync<string?>("update content c set note = coalesce(@note, note), pinned = coalesce(@Pinned, pinned) from package p join os_image i on i.id = p.image_id where p.id = c.package_id and i.id = @id and i.kind = @kind and c.number = @number returning i.name", new { id, kind, number, note = r.Note?.Trim(), r.Pinned }) is not { } name) return Auth.Problem(404, "This version no longer exists.");
+            await c.Audit(db, "Change image version", Kind(kind), name, detail: $"Version {number}{r.Pinned switch { true => ", always kept", false => ", no longer always kept", _ => "" }}");
+            return Results.NoContent();
+        }).Needs(Permissions.OsdManage);
+
+        api.MapDelete("/images/{kind}/{id:int}/versions/{number:int}", async (string kind, int id, int number, HttpContext c, Database data, ContentLibrary library) =>
+        {
+            await using var db = await data.Open();
+            if (await db.ExecuteScalarAsync<string?>("delete from content c using package p, os_image i where p.id = c.package_id and i.id = p.image_id and i.id = @id and i.kind = @kind and c.number = @number and c.id <> p.content_id returning i.name", new { id, kind, number }) is not { } name) return Auth.Problem(409, "This version is in use or no longer exists.");
+            await c.Audit(db, "Delete image version", Kind(kind), name, detail: $"Version {number}");
+            library.Signal(clean: true);
+            return Results.NoContent();
+        }).Needs(Permissions.OsdManage);
+
+        api.MapPost("/images/{kind}/{id:int}/versions/{number:int}/use", async (string kind, int id, int number, HttpContext c, Database data, DpNotifier dps, Notifier agents) =>
+        {
+            await using var db = await data.Open();
+            if (!MayDeploy(c) && await Deployed(db, id)) return NotAllowed();
+            await using var tx = await db.BeginTransactionAsync();
+            if (await db.QuerySingleOrDefaultAsync<(int Package, string Name, int Content, string? Editions, string State)?>("""
+                select p.id, i.name, c.id, c.editions::text, p.state from os_image i join package p on p.image_id = i.id join content c on c.package_id = p.id where i.id = @id and i.kind = @kind and c.number = @number for update of p
+                """, new { id, kind, number }, tx) is not { } v) return Auth.Problem(404, "This version no longer exists.");
+            if (v.State is "Pending" or "Processing") return Auth.Problem(409, "The image is being read right now. Try again when that has finished.");
+            var editions = v.Editions is null ? null : JsonSerializer.Deserialize<WimEdition[]>(v.Editions, JsonSerializerOptions.Web)!;
+            if (kind == "os" && editions is not null)
+                foreach (var (sequence, text) in await db.QueryAsync<(string, string)>("select s.name, s.steps::text from task_sequence s join task_sequence_use u on u.sequence_id = s.id where u.image_id = @id", new { id }, tx))
+                    if (JsonSerializer.Deserialize<OsdStep[]>(text, JsonSerializerOptions.Web)!.SelectMany(s => s.Tree()).FirstOrDefault(s => s.Type == StepTypes.Image && s.Get("image") == id.ToString() && editions.All(e => e.Index.ToString() != s.Get("index"))) is { } step)
+                        return Auth.Problem(409, $"The task sequence {sequence} installs edition number {step.Get("index")}, which version {number} does not have.");
+            await db.ExecuteAsync("update package set content_id = @Content, state = 'Ready', error = '' where id = @Package", new { v.Content, v.Package }, tx);
+            await db.ExecuteAsync("update os_image set editions = coalesce(@editions::jsonb, editions), boot_index = case when boot_index <= coalesce(@count, 100) then boot_index else 1 end where id = @id", new { id, editions = v.Editions, count = editions?.Length }, tx);
+            await c.Audit(db, "Use image version", Kind(kind), v.Name, detail: $"Version {number}", tx: tx);
+            await tx.CommitAsync();
+            foreach (var d in await db.QueryAsync<int>("select dp_id from package_target where package_id = @Package", new { v.Package })) dps.Wake(d);
+            await SoftwareCatalog.Wake(db, agents, c.User().UserName, await SoftwareCatalog.PackageDeployedTo(db, v.Package));
+            return Results.NoContent();
+        }).Needs(Permissions.OsdManage);
+
         // Boot media is made first and fetched afterwards, so that a problem is shown in the console and not saved as a broken file
         api.MapPost("/images/boot/{id:int}/media", (int id, HttpContext c, Database data, MediaBuilder media) => Guarded(async () =>
         {
@@ -116,6 +167,7 @@ public static class OsdApi
         if (kind is not ("os" or "boot")) return Auth.Problem(404, "Not found.");
         if (string.IsNullOrWhiteSpace(r.Name) || r.Name.Length > 200) return Auth.Problem(400, "Enter a name of up to 200 characters.");
         if (r.Description?.Length > 2000) return Auth.Problem(400, "The description is too long.");
+        if (r.Keep is < 1 or > 20) return Auth.Problem(400, "Keep 1 to 20 versions.");
         if (r.BootIndex is < 1 or > 100) return Auth.Problem(400, "The image number is not valid.");
         var inner = r.Inner?.Trim() ?? "";
         if (string.IsNullOrWhiteSpace(r.Source) || inner.Length > 0 && (Manifest.PathProblem(inner) is not null || !Regex.IsMatch(inner, @"\.(wim|esd)$", RegexOptions.IgnoreCase))) return Auth.Problem(400, "Choose an image file.");
@@ -128,12 +180,12 @@ public static class OsdApi
         WimEdition[] editions;
         try { using var s = new SourceFile(file, inner); editions = [.. Wim.Read(s.Stream)]; } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return Auth.Problem(400, "The file could not be read: " + e.Message); }
         if (kind == "boot" && (editions.FirstOrDefault(e => e.Index == (r.BootIndex ?? 1)) is not { } chosen || chosen.Architecture != "x64")) return Auth.Problem(400, "Choose a Windows PE image for x64 computers.");
-        var p = new { id, kind, name = r.Name.Trim(), description = r.Description?.Trim() ?? "", index = r.BootIndex ?? 1, source = file, inner, user = c.User().UserName };
+        var p = new { id, kind, name = r.Name.Trim(), description = r.Description?.Trim() ?? "", index = r.BootIndex ?? 1, keep = r.Keep, source = file, inner, user = c.User().UserName };
         var created = id is null;
         await using var tx = await db.BeginTransactionAsync();
         try
         {
-            id = await db.ExecuteScalarAsync<int?>(created ? "insert into os_image (kind, name, description, boot_index, created_by) values (@kind, @name, @description, @index, @user) returning id" : "update os_image set name = @name, description = @description, boot_index = @index where id = @id and kind = @kind returning id", p, tx);
+            id = await db.ExecuteScalarAsync<int?>(created ? "insert into os_image (kind, name, description, boot_index, keep, created_by) values (@kind, @name, @description, @index, coalesce(@keep, 3), @user) returning id" : "update os_image set name = @name, description = @description, boot_index = @index, keep = coalesce(@keep, keep) where id = @id and kind = @kind returning id", p, tx);
             if (id is not { } image) return Auth.Problem(404, "The image no longer exists.");
             if (created)
             {
@@ -225,6 +277,7 @@ public static class OsdApi
         }
         if (await db.ExecuteScalarAsync<int>("select count(*)::int from package where id = any(@Drivers) and is_driver", new { uses.Drivers }, tx) != uses.Drivers.Length) return Auth.Problem(400, "Choose a driver package.");
         if (await db.ExecuteScalarAsync<int>("select count(*)::int from package where id = any(@Packages) and not is_driver and image_id is null and app_type_id is null", new { uses.Packages }, tx) != uses.Packages.Length) return Auth.Problem(400, "Choose a package.");
+        if ((await SoftwareCatalog.Apps(db, uses.Apps)).FirstOrDefault(a => a.Types.Any(t => t.AsUser)) is { } personal) return Auth.Problem(400, $"{personal.Name} installs as the signed-in user, but nobody is signed in during a task sequence. Deploy it to a collection instead.");
         var created = id is null;
         try
         {
@@ -444,6 +497,15 @@ public static class OsdApi
             if (await db.ExecuteScalarAsync<byte[]?>("select box from task_sequence_secret where sequence_id = @Sequence and step = @Step and setting = @Setting", new { run.Sequence, r.Step, r.Setting }) is not { } box) return Auth.Problem(404, "The task sequence has no such password.");
             await db.ExecuteAsync("insert into audit_log (user_name, action, object_type, object_name, client_ip, detail) values ('task sequence', 'Fetch password', 'Device', @Name, @ip, @detail)", new { run.Name, ip = c.Connection.RemoteIpAddress?.ToString() ?? "", detail = $"{run.Title}: {r.Setting}" });
             return Results.Ok(new OsdSecret(pki.Unprotect(box)));
+        }));
+
+        osd.MapPost("/recovery-key", (RecoveryKey r, HttpContext c, Database data, OsdService service, Pki pki) => AsRun(c, data, service, async (db, run) =>
+        {
+            if (!Guid.TryParse(r.KeyId, out var key) || !Regex.IsMatch(r.Password ?? "", @"^(\d{6}-){7}\d{6}$") || !Regex.IsMatch(r.Drive ?? "", "^[A-Za-z]:$")) return Auth.Problem(400, "This is not a recovery password.");
+            await db.ExecuteAsync("insert into recovery_key (device_id, device_name, drive, key_id, box) values (@Device, @Name, @Drive, @key, @box) on conflict (key_id) do update set device_id = excluded.device_id, device_name = excluded.device_name, drive = excluded.drive, box = excluded.box, saved_at = now()",
+                new { run.Device, run.Name, Drive = r.Drive!.ToUpperInvariant(), key, box = pki.Protect(r.Password!) });
+            await db.ExecuteAsync("insert into audit_log (user_name, action, object_type, object_name, client_ip, detail) values ('task sequence', 'Save recovery key', 'Device', @Name, @ip, @key)", new { run.Name, ip = c.Connection.RemoteIpAddress?.ToString() ?? "", key = key.ToString().ToUpperInvariant() });
+            return Results.NoContent();
         }));
 
         osd.MapPost("/drivers", (OsdDevices r, HttpContext c, Database data, OsdService service) => AsRun(c, data, service, async (db, run) =>

@@ -52,9 +52,24 @@ public static class DeviceApi
             return await db.QueryAsync("""select c.id, c.name, m.added_at as "addedAt" from collection_member m join collection c on c.id = m.collection_id where m.device_id = @id and collection_in_scope(c.id, @Scope) order by c.name""", new { id, c.User().Scope });
         }).Needs(Permissions.DeviceRead).Limited(Limit.Device);
 
+        // The list says which passwords there are. Reading one is a separate step that goes into the audit log.
+        const string own = "(case when k.device_id is null then @Scope::int[] is null else device_in_scope(k.device_id, @Scope) end)"; // what is left of a deleted device is for unlimited accounts
+        api.MapGet("/recovery-keys", async (HttpContext c, Database data) =>
+        {
+            await using var db = await data.Open();
+            return await db.QueryAsync($"""select k.id, coalesce(d.name, k.device_name) as device, d.id is null as gone, k.drive, upper(k.key_id::text) as "keyId", k.saved_at as "savedAt" from recovery_key k left join device d on d.id = k.device_id where {own} order by 2, k.saved_at desc""", new { c.User().Scope });
+        }).Needs(Permissions.DeviceRead).Limited(Limit.Self);
+        api.MapPost("/recovery-keys/{id:int}/read", async (int id, HttpContext c, Database data, Pki pki) =>
+        {
+            await using var db = await data.Open();
+            if (await db.QuerySingleOrDefaultAsync<(string Name, Guid Key, byte[] Box)?>($"select coalesce(d.name, k.device_name), k.key_id, k.box from recovery_key k left join device d on d.id = k.device_id where k.id = @id and {own}", new { id, c.User().Scope }) is not { } k) return Auth.Problem(404, "This recovery password does not exist any more.");
+            await c.Audit(db, "Read recovery password", "Device", k.Name, detail: k.Key.ToString().ToUpperInvariant());
+            return Results.Ok(new { password = pki.Unprotect(k.Box) });
+        }).Needs(Permissions.DeviceKeys).Limited(Limit.Self);
+
         api.MapPost("/devices/actions", async (ActionInput r, HttpContext c, Database data, Notifier notifier) =>
         {
-            if (r.Ids is not { Length: > 0 and <= 10000 } ids || r.Type is not (ActionTypes.Policy or ActionTypes.Inventory)) return Auth.Problem(400, "Choose a device and an action.");
+            if (r.Ids is not { Length: > 0 and <= 10000 } ids || r.Type is not (ActionTypes.Policy or ActionTypes.Inventory or ActionTypes.Updates)) return Auth.Problem(400, "Choose a device and an action.");
             await using var db = await data.Open();
             if (await c.Outside(db, ids) is { } no) return no;
             var sent = (await db.QueryAsync<int>("select id from device where id = any(@ids) and key_hash is not null and not blocked", new { ids })).ToArray();
@@ -62,7 +77,7 @@ public static class DeviceApi
             // Asking again while a request is open sends that one again instead of queueing a second
             await db.ExecuteAsync("insert into device_action (device_id, type, requested_by) select unnest(@sent), @Type, @user on conflict (device_id, type) where completed_at is null do update set delivered_at = null, requested_at = now(), requested_by = excluded.requested_by",
                 new { sent, r.Type, user = c.User().UserName });
-            await c.Audit(db, r.Type == ActionTypes.Inventory ? "Request inventory" : "Request policy check", "Device", await Names(db, sent));
+            await c.Audit(db, r.Type == ActionTypes.Inventory ? "Request inventory" : r.Type == ActionTypes.Updates ? "Request search for updates" : "Request policy check", "Device", await Names(db, sent));
             foreach (var id in sent) notifier.Wake(id);
             return Results.Ok(new { sent = sent.Length });
         }).Needs(Permissions.DeviceManage).Limited(Limit.Self);
@@ -253,6 +268,7 @@ public static class DeviceApi
             if (users.Count > 0) return Auth.Problem(400, limited ? "Other collections depend on this one." : $"Other collections depend on this one: {string.Join(", ", users)}.");
             var deployed = await db.ExecuteScalarAsync<int>("select count(*)::int from deployment where collection_id = @id", new { id });
             if (deployed > 0) return Auth.Problem(409, "Software is deployed to this collection. Delete its deployments first.");
+            if (await db.ExecuteScalarAsync<bool>("select exists (select 1 from update_ring where collection_id = @id)", new { id })) return Auth.Problem(409, "An update ring uses this collection. Change or delete the ring first.");
             var limits = (await db.QueryAsync<string>("select u.user_name from admin_user_scope s join admin_user u on u.id = s.user_id where s.collection_id = @id union select g.name from admin_group_scope s join admin_group g on g.id = s.group_id where s.collection_id = @id order by 1", new { id })).ToList();
             if (limits.Count > 0) return Auth.Problem(409, limited ? "This collection limits what other administrative users can do." : $"This collection limits what these administrative users can do: {string.Join(", ", limits)}. Change that first.");
             await db.ExecuteAsync("delete from collection where id = @id", new { id });

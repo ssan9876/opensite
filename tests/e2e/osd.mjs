@@ -21,6 +21,7 @@ export async function osd({ page, tree, ribbon, dialog, fill, click, shot }) {
   }
   await add('Boot Images', 'Add Boot Image', 'WinPE x64', 'winpe.wim', fakeWim('Windows PE'), async () => assert.equal(await dialog.getByLabel('Start this image').inputValue(), '1'))
   await add('Operating System Images', 'Add Operating System Image', 'Windows 11', 'install.wim', fakeWim('Windows 11 Pro', 'Windows 11 Enterprise')); await page.getByRole('tab', { name: 'Editions' }).click(); await page.getByRole('cell', { name: 'Windows 11 Enterprise' }).waitFor(); await shot('os-images')
+  await click('Versions', ribbon); await dialog.getByRole('cell', { name: '1 (current)' }).waitFor(); await dialog.getByLabel('Note for version 1').fill('First release'); await dialog.getByLabel('Always keep version 1').click(); await dialog.locator('[aria-label="Always keep version 1"]:checked').waitFor(); await shot('image-versions'); await click('Close', dialog.locator('footer'))
 
   // A wrong file is refused with an explanation
   await click('Add Operating System Image', ribbon); await fill('Name', 'Broken', dialog); await next(); await dialog.getByLabel('Upload files').setInputFiles({ name: 'broken.wim', mimeType: 'application/octet-stream', buffer: Buffer.from('not an image') })

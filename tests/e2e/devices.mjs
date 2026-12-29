@@ -52,6 +52,17 @@ export async function devices({ page, tree, ribbon, dialog, fill, click, shot, w
     await click('Next >', dialog); await click('Create', dialog); await dialog.getByText(/was created/).waitFor(); await click('Close', wizard)
     await row(/Windows 11 with Spooler/).click(); await page.getByRole('tab', { name: 'Members' }).click(); await page.getByRole('table', { name: 'Members' }).getByRole('cell', { name }).waitFor(); await shot('members')
     await row(/Windows 11 with Spooler/).dblclick(); await click('Next >', dialog); await click('Edit', dialog); assert.equal(await dialog.getByLabel('Value').nth(1).inputValue(), 'Print Spooler'); await click('Discard', dialog); await click('Cancel', dialog)
+    // Windows updates: what this computer needs, a ring that installs nothing by itself, and decisions about several updates at once
+    await node('Software Library'); await node('Windows Updates'); await node('Update Rings'); await click('Create Update Ring', ribbon); await fill('Name', 'Test computers', dialog)
+    await dialog.getByLabel('Collection', { exact: true }).selectOption({ label: 'Windows 11 with Spooler (1)' }); await shot('ring-general'); await click('Next >', dialog); await shot('ring-updates'); await pick('Install', 'approved'); await click('Next >', dialog)
+    await dialog.getByLabel(/Switch off the automatic updates/).uncheck(); await shot('ring-installation'); await click('Next >', dialog); await shot('ring-summary'); await click('Create', dialog); await click('Close', wizard)
+    await row(/Test computers/).click(); await page.getByRole('tab', { name: 'Devices' }).click(); await page.getByRole('table', { name: 'Devices' }).getByRole('cell', { name }).waitFor()
+    await page.getByRole('table', { name: 'Devices' }).getByText('Up to date').waitFor({ timeout: 180000 }); await shot('ring-devices') // the first search starts a minute or so after the agent
+    await node('All Updates'); await page.getByRole('row', { name: /Needed/ }).first().click(); const rows = page.getByRole('row', { name: /By ring/ }), all = await rows.count()
+    if (all > 1) { await rows.nth(1).click({ modifiers: ['Control'] }); await shot('updates-several') }
+    await click('Decline', ribbon); await shot('updates-decline'); await click('Decline', dialog.locator('footer')); await page.getByRole('row', { name: /Declined/ }).first().waitFor(); await page.getByRole('row', { name: /Declined/ }).first().click(); await shot('updates')
+    await node('Assets and Compliance'); await node('Devices'); await row(me).first().click(); await page.getByRole('tab', { name: 'Windows Updates' }).click(); await page.getByRole('table', { name: 'Windows updates' }).waitFor(); await shot('device-updates')
+    await node('BitLocker Recovery Keys'); await page.getByText('There are no items to show.').waitFor()
     return { stop, block: async () => { await node('Assets and Compliance'); await node('Devices'); await row(me).first().click(); await click('Block', ribbon); await click('Block', dialog.locator('footer')); await row(/Blocked/).waitFor() } }
   } catch (e) { stop(); throw e }
 }

@@ -19,7 +19,7 @@ export async function access({ browser, url, password, shots }) {
   const click = (n, r = page) => r.getByRole('button', { name: n, exact: true }).click()
   await page.getByLabel('User name', { exact: true }).fill('admin'); await page.getByLabel('Password', { exact: true }).fill(password); await click('Sign in')
   await click('Administration', tree); if (!(await tree.getByRole('button', { name: 'Consoles', exact: true }).isVisible())) await click('Security', tree)
-  await click('Administrative Groups', tree); await click('Add Group', ribbon); await dialog.getByText('No domain allows console sign-in yet').waitFor(); await shot(page, 'groups'); await click('Cancel', dialog)
+  await click('Administrative Groups', tree); await click('Add Group', ribbon); if (!process.env.AD) await dialog.getByText('No domain allows console sign-in yet').waitFor(); await shot(page, 'groups'); await click('Cancel', dialog)
   await click('Consoles', tree); await page.getByRole('row', { name: /ADMIN-PC \(admin\) \(this one\).*Waiting/ }).waitFor()
   await click('Console Access', ribbon); assert(await dialog.getByLabel('Only allow approved consoles').first().isDisabled()); await click('Cancel', dialog)
   await page.getByRole('row', { name: /ADMIN-PC/ }).click(); await click('Approve', ribbon); await shot(page, 'approve'); await click('Approve', dialog); await page.getByRole('row', { name: /ADMIN-PC.*Approved/ }).waitFor(); await shot(page, 'consoles')

@@ -35,14 +35,21 @@ export function ResourceExplorer({ device, onClose }: { device: any; onClose: ()
   )
 }
 
-export function AddToCollection({ device, onClose, onDone }: { device: any } & Done) {
+export function AddToCollection({ devices, onClose, onDone }: { devices: any[] } & Done) {
   const [all, setAll] = useState<any[]>([]), [id, setId] = useState('')
   useEffect(() => { api('GET', '/collections').then((c: any[]) => { const own = c.filter(x => !x.builtIn && !x.users && !x.isLimit); setAll(own); setId(String(own[0]?.id ?? '')) }).catch(() => {}) }, [])
-  return <FormDialog title={`Add ${device.name} to a collection`} submit="Add" onClose={onClose} onSubmit={async () => {
+  return <FormDialog title={`Add ${devices.length === 1 ? devices[0].name : `${devices.length} devices`} to a collection`} submit="Add" onClose={onClose} onSubmit={async () => {
     if (!id) throw new Error('Create a device collection first.')
-    const r = await api('POST', `/collections/${id}/devices`, { ids: [device.id] }); onDone()
-    if (r.outside) throw new Error('The rule was added, but the device is not in the limiting collection, so it is not a member yet.')
-  }}><Select label="Collection" value={id} onChange={setId} options={all.map(c => [String(c.id), c.name])} hint="Adds a direct membership rule." /></FormDialog>
+    const r = await api('POST', `/collections/${id}/devices`, { ids: devices.map(d => d.id) }); onDone()
+    if (r.outside) throw new Error(devices.length === 1 ? 'The rule was added, but the device is not in the limiting collection, so it is not a member yet.' : `The rules were added, but ${r.outside} of the devices are not in the limiting collection, so they are not members yet.`)
+  }}><Select label="Collection" value={id} onChange={setId} options={all.map(c => [String(c.id), c.name])} hint={devices.length === 1 ? 'Adds a direct membership rule.' : 'Adds a direct membership rule for each device.'} /></FormDialog>
+}
+
+/** Asks first, because every look at a password is written to the audit log. */
+export function RecoveryPassword({ entry, onClose }: { entry: any; onClose: () => void }) {
+  const [password, setPassword] = useState(''), [error, setError] = useState('')
+  return <Dialog title={`Recovery password of ${entry.device}`} onClose={onClose} footer={<>{!password && <button type="button" className="primary" onClick={() => api('POST', `/recovery-keys/${entry.id}/read`).then(r => setPassword(r.password), e => setError(e.message))}>Show password</button>}<button type="button" onClick={onClose}>Close</button></>}>
+    <div className="body"><p>It unlocks drive {entry.drive}. Compare this key ID with the one that the computer shows:</p><p><code>{entry.keyId}</code></p>{password ? <p className="recovery" aria-label="Recovery password"><code>{password}</code></p> : <p className="banner">Showing the password is written to the audit log.</p>}{problem(error)}</div></Dialog>
 }
 
 export function InstallCommand({ onClose, onDone }: Done) {

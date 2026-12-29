@@ -23,8 +23,9 @@ sealed class FakeMachine : IMachine
     public string[] Files { get; private set; } = [];
     public int Restarts { get; private set; }
     public MachineFacts Facts() => new(26100, "x64", false, 8192, 100_000);
-    public Task<bool> Detect(DetectionRule rule, CancellationToken ct) => rule.Path == "broken" ? throw new InvalidOperationException("syntax error") : Task.FromResult(Installed.Contains(rule.Path));
-    public Task<int> Run(string command, string folder, TimeSpan limit, CancellationToken ct)
+    public string? User { get; set; }
+    public Task<bool> Detect(DetectionRule rule, bool user, CancellationToken ct) => rule.Path == "broken" ? throw new InvalidOperationException("syntax error") : Task.FromResult(Installed.Contains((user ? User + ":" : "") + rule.Path));
+    public Task<int> Run(string command, string folder, TimeSpan limit, bool user, CancellationToken ct)
     {
         Ran.Add(command);
         Files = Directory.GetFiles(folder, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(folder, f).Replace('\\', '/') + "=" + File.ReadAllBytes(f).Length).Order().ToArray();
@@ -32,8 +33,8 @@ sealed class FakeMachine : IMachine
         foreach (var part in command.Split(';'))
         {
             var word = part.Split(' ', 2);
-            if (word[0] == "add") Installed.Add(word[1]);
-            if (word[0] == "remove") Installed.Remove(word[1]);
+            if (word[0] == "add") Installed.Add((user ? User + ":" : "") + word[1]);
+            if (word[0] == "remove") Installed.Remove((user ? User + ":" : "") + word[1]);
             if (word[0] == "exit") code = int.Parse(word[1]);
             if (word[0] == "hang") throw new TimeoutException("too long");
         }
@@ -106,6 +107,42 @@ public sealed class SoftwareTests(SiteFixture site) : IClassFixture<SiteFixture>
         await using var db = await site.Sql();
         for (var i = 0; i < 150; i++, await Task.Delay(200)) if (await db.ExecuteScalarAsync<bool>("select exists (select 1 from package where name = @name and state = 'Ready')", new { name })) return;
         throw new Exception("The content was not read.");
+    }
+
+    [Fact]
+    public async Task An_application_for_the_signed_in_user_waits_for_one()
+    {
+        using var admin = await site.SignIn();
+        using var pc = await TestPc.Create(site, admin, "SW-USER");
+        object Mine(string name, string kind = "file", string path = "") => new { name = "Type", install = "add " + name, uninstall = "remove " + name, asUser = true, detection = new[] { new { kind, path = path.Length > 0 ? path : name, test = "exists" } } };
+        var chat = await App(admin, "Chat", [Mine("chat")]);
+        await App(admin, "Chat settings", [Mine("x", "registry", @"HKCU\Software\Chat")]);
+        var stored = await admin.GetFromJsonAsync<JsonElement>($"/api/applications/{chat}");
+        Assert.True(stored.GetProperty("types")[0].GetProperty("asUser").GetBoolean());
+
+        var all = await Collection(admin, "For users", pc.Id);
+        var d = await Deploy(admin, all, chat, deadline: Past);
+        await pc.Check();
+        await State(admin, d, pc, "Waiting", "sign in");
+        Assert.Empty(pc.Machine.Ran);
+
+        pc.Machine.User = "ann";
+        await pc.Check();
+        await State(admin, d, pc, "Succeeded");
+        Assert.Equal(["ann:chat"], pc.Machine.Installed);
+
+        // Nobody signed in: what is known stays
+        pc.Machine.User = null;
+        await pc.Check();
+        await State(admin, d, pc, "Succeeded");
+        Assert.Single(pc.Machine.Ran);
+
+        // The next person gets their own copy
+        pc.Machine.User = "bob";
+        await pc.Check();
+        Assert.Contains("bob:chat", pc.Machine.Installed);
+        Assert.Equal(2, pc.Machine.Ran.Count);
+
     }
 
     [Fact]

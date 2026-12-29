@@ -75,6 +75,14 @@ namespace OpenSite.SoftwareCenter
             }
             if (command == "/unregister") { File.Delete(Shortcut); return 0; }
 
+            if (command == "/progress" && args.Length == 2) // started by the agent on the sign-in screen while a computer is being installed
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.Run(new SetupWindow(args[1]));
+                return 0;
+            }
+
             using (var one = new Mutex(true, @"Local\OpenSiteSoftwareCenter", out var first))
             using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\OpenSiteSoftwareCenterShow"))
             {

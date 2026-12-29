@@ -53,5 +53,5 @@ export async function software({ page, tree, ribbon, dialog, fill, click, shot, 
   if (process.env.CENTER) await process.env.CENTER && (await import('node:child_process')).execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', new URL('../lab/center-window.ps1', import.meta.url).pathname.slice(1), process.env.CENTER, `${work}/software-center.png`, 'Uninstall'], { env: { ...process.env, OPENSITE_AGENT_PIPE: pipe }, stdio: 'inherit' })
 
   await node('Assets and Compliance'); await node('Device Collections'); await row(/Windows 11 with Spooler/).click(); await click('Maintenance Windows', ribbon); await click('Add window', dialog); await shot('maintenance-window'); await click('OK', dialog); await tab('Maintenance Windows'); await page.getByText('Every day at 22:00 for 360 minutes').waitFor()
-  await node('Devices'); await row(new RegExp(hostname(), 'i')).first().click(); await tab('Deployments'); await page.getByRole('table', { name: 'Deployment' }).getByRole('cell', { name: 'Succeeded' }).waitFor(); await shot('device-deployments')
+  await node('Devices'); await row(new RegExp(`^${hostname()} O(n|ff)line`, 'i')).first().click(); await tab('Deployments'); await page.getByRole('table', { name: 'Deployment' }).getByRole('cell', { name: 'Succeeded' }).waitFor(); await shot('device-deployments')
 }
