@@ -360,5 +360,9 @@ Built: Windows updates (rings, approvals, deadlines); software for the signed-in
 BitLocker and Windows updates; a progress window in the new Windows; a second way to start the agent, which also ends first-run pages that are stuck.
 
 Proven: the rules, by automatic tests with a pretend computer; searching for updates with the real Windows Update; an installation from PXE with the stand-in system; the console in a browser.
-**Not proven, because each needs a real Windows as SYSTEM:** installing an update, running a program as the signed-in user, the progress window over the sign-in screen, the recovery,
-the network and BitLocker steps. The lab can test all but updates: `TPM=1 MODE=windows tests/lab/osd.sh` with a Windows ISO.
+**Proven with Windows 11 in the emulated lab on 2026-12-28:** the progress window over the lock screen, a fixed address, BitLocker with the recovery password at the site
+(fully encrypted, bound to Secure Boot), and an agent that was disabled for the first start: the second start brought it back, and the installation finished.
+The first full run failed at BitLocker, because Windows called the TPM ready before it owned it. The step now lets Windows finish that. The run that passed went on from a copy
+of the disk made before the first start of Windows.
+**Not proven:** installing an update, running a program as the signed-in user, ending first-run pages after 30 minutes, joining a domain, and real hardware.
+To repeat the lab run: `TPM=1 MODE=windows ISO=<file> tests/lab/osd.sh win sb 36000 <server> <dp>`.

@@ -41,7 +41,9 @@ sealed class ProgressWindow(string folder)
             }
             // Replaced in one go, so that the window never reads half a file
             File.WriteAllBytes(_file + ".new", JsonSerializer.SerializeToUtf8Bytes(p, SetupProgressJson.Default.SetupProgress));
-            File.Move(_file + ".new", _file, true);
+            for (var i = 0; ; i++) // the window, or a virus scanner, may be reading it right now
+                try { File.Move(_file + ".new", _file, true); break; }
+                catch (Exception e) when (i < 20 && (e is IOException or UnauthorizedAccessException)) { Thread.Sleep(50); }
             var session = Sessions.Console;
             if (session is null or 0 || _window is { HasExited: false } && _session == session) return;
             Close();
@@ -122,7 +124,15 @@ sealed partial class OsdSteps
     {
         var name = method switch { "" or "xts-aes-256" => "XtsAes256", "xts-aes-128" => "XtsAes128", _ => throw new StepException("This encryption method does not exist.") };
         var keys = (await Script("""
-            if (-not (Get-Tpm).TpmReady) { throw 'This computer has no TPM that is ready to use. Switch it on in the firmware settings.' }
+            $t = Get-Tpm
+            if (-not $t.TpmPresent) { throw 'This computer has no TPM. Switch it on in the firmware settings.' }
+            # Soon after an installation Windows may not own the TPM yet, and then BitLocker cannot use it, although it says "ready". This does not clear the TPM.
+            if (-not ($t.TpmReady -and $t.TpmOwned)) {
+              $r = Initialize-Tpm -WarningAction SilentlyContinue
+              for ($i = 0; $i -lt 30 -and -not ($t.TpmReady -and $t.TpmOwned); $i++) { Start-Sleep 2; $t = Get-Tpm }
+              if ($r.ClearRequired -or $r.PhysicalPresenceRequired) { throw 'The TPM still belongs to an earlier installation. Clear it in the firmware settings.' }
+              if (-not $t.TpmReady) { throw 'The TPM is not ready to use. Look at it in the firmware settings.' }
+            }
             $d = $env:SystemDrive
             if (-not ((Get-BitLockerVolume -MountPoint $d).KeyProtector | Where-Object KeyProtectorType -eq 'RecoveryPassword')) { Add-BitLockerKeyProtector -MountPoint $d -RecoveryPasswordProtector -WarningAction SilentlyContinue | Out-Null }
             (Get-BitLockerVolume -MountPoint $d).KeyProtector | Where-Object KeyProtectorType -eq 'RecoveryPassword' | ForEach-Object { "KEY $($_.KeyProtectorId) $($_.RecoveryPassword)" }

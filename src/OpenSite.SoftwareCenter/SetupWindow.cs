@@ -41,8 +41,11 @@ namespace OpenSite.SoftwareCenter
         {
             try
             {
+                string text;
                 using (var f = new FileStream(_file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                using (var r = new StreamReader(f, Encoding.UTF8)) _state = new JavaScriptSerializer().Deserialize<SetupState>(r.ReadToEnd()) ?? _state;
+                using (var r = new StreamReader(f, Encoding.UTF8)) text = r.ReadToEnd();
+                // Only now, because this can take seconds the first time, and the agent cannot replace the file while it is open
+                _state = new JavaScriptSerializer().Deserialize<SetupState>(text) ?? _state;
                 _missing = 0;
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is ArgumentException || e is InvalidOperationException)

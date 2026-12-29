@@ -9,7 +9,7 @@ content library, Windows and Linux distribution points, boundary groups; applica
 maintenance windows and Software Center; network boot (PXE), boot and operating system images,
 task sequence editor, drivers, boot media and image capture; backup and restore, agents and distribution points that upgrade themselves,
 administrators limited to certain collections, user collections, repeating deployments, software for the signed-in user; Windows updates with rings and approvals; BitLocker with recovery keys.
-**Not yet proven:** real hardware, and capturing a real Windows. Windows 11 was installed only in an emulated lab, and nobody has yet watched OpenSite install a Windows update, install software as the signed-in user, or switch on BitLocker. Do not use task sequences on computers you need.
+**Not yet proven:** real hardware, and capturing a real Windows. Windows 11 was installed only in an emulated lab, and nobody has yet watched OpenSite install a Windows update or install software as the signed-in user. Do not use task sequences on computers you need.
 
 - [Install guide](docs/INSTALL.md)
 - [Running a site: backup, upgrade, permissions, size](docs/ADMIN.md)
