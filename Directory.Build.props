@@ -1,6 +1,11 @@
 <Project>
   <PropertyGroup>
     <Version>0.11.0</Version>
+    <!-- Shown in the file details of every program. Code signing requires the same values everywhere -->
+    <Product>OpenSite</Product>
+    <Company>The OpenSite authors</Company>
+    <Copyright>Copyright 2026 The OpenSite authors. Apache-2.0</Copyright>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>

@@ -18,7 +18,7 @@ try
         case "run":
             await ServerApp.Build(new DataDirectory(), int.TryParse(Environment.GetEnvironmentVariable("OPENSITE_PORT"), out var p) ? p : DataDirectory.DefaultPort).RunAsync();
             return 0;
-        case "install" when OperatingSystem.IsWindows(): return WindowsInstaller.Install(!args.Contains("--quiet"));
+        case "install" when OperatingSystem.IsWindows(): return WindowsInstaller.Install(!args.Contains("--quiet"), args.Contains("--confirmed"));
         case "uninstall" when OperatingSystem.IsWindows(): return WindowsInstaller.Uninstall();
         case "setup":
         {

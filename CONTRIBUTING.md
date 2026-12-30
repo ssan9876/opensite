@@ -9,7 +9,8 @@ Bug reports, test results from real hardware and pull requests are welcome.
 1. For anything larger than a fix, open an issue first, so that we agree on the direction.
 2. Build and test as described in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 3. Add a test that fails without your change. If only a lab can test it, say in the pull request what you tried and on what.
-4. Update the guide in `docs/` if something changes for administrators.
+4. A maintainer reviews every pull request before it is merged; see the [roles](docs/CODE-SIGNING.md#roles).
+5. Update the guide in `docs/` if something changes for administrators.
 
 ## Rules of this code
 

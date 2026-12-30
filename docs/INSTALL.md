@@ -24,14 +24,14 @@ Packages are under **Releases** on GitHub. Compare the checksum before you insta
     sha256sum --check --ignore-missing SHA256SUMS
 
 The Windows programs are **not signed**, so Windows shows a warning about an unknown publisher. Compare the checksum with `Get-FileHash`.
-You can also [build the packages yourself](DEVELOPMENT.md).
+See the [code signing policy](CODE-SIGNING.md). You can also [build the packages yourself](DEVELOPMENT.md).
 
 ## Install
 
 **Ubuntu/Debian:** `sudo apt install ./opensite-server_<version>_amd64.deb`
 **Red Hat family:** `sudo dnf install ./opensite-server-<version>-1.x86_64.rpm`
-**Windows:** run `OpenSiteServerSetup.exe`. It installs a service, allows its ports through Windows Firewall on domain
-and private networks, and opens the wizard.
+**Windows:** run `OpenSiteServerSetup.exe`. It lists what it changes and asks first. Then it installs a service, allows its ports through
+Windows Firewall on domain and private networks, and opens the wizard. For scripts: `OpenSiteServerSetup.exe install --quiet`, as administrator.
 
 Then open `https://<server>:8643/`. The browser warns about the certificate because the site issues its own.
 Enter the setup code from `/var/lib/opensite/setup-token.txt` or `C:\ProgramData\OpenSite\setup-token.txt` and follow the wizard.
@@ -78,7 +78,8 @@ On Windows the program is `C:\Program Files\OpenSite\opensite-server.exe`, run f
 
 ## Remove
 
-`sudo apt remove opensite-server` or `sudo dnf remove opensite-server`; on Windows the command above. Remove agents and distribution points first, because they do not notice.
+`sudo apt remove opensite-server` or `sudo dnf remove opensite-server`; on Windows the command above. Remove [agents](DEVICES.md#install-the-agent) and [distribution points](CONTENT.md) first, because they do not notice.
+`OpenSiteConsole.exe` is one file: delete it.
 The data folder and the database stay. Delete them yourself if you no longer need them.
 
 Next: the [checklist for real use](ADMIN.md#before-you-rely-on-it).

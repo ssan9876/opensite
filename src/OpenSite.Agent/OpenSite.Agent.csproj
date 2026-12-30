@@ -8,8 +8,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <InvariantGlobalization>true</InvariantGlobalization>
-    <Description>OpenSite Agent</Description>
-    <Product>OpenSite</Product>
+    <AssemblyTitle>OpenSite Agent</AssemblyTitle>
   </PropertyGroup>
   <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
     <SelfContained>true</SelfContained>

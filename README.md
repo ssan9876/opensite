@@ -69,6 +69,11 @@ If you try one of these, a [hardware report](../../issues/new/choose) helps a lo
 
 Questions and bugs: [issues](../../issues). Security problems: privately, see [SECURITY.md](SECURITY.md). Would you like to help? [CONTRIBUTING.md](CONTRIBUTING.md)
 
+## Code signing policy
+
+The Windows programs are not signed yet; we are applying to the [SignPath Foundation](https://signpath.org). The [code signing policy](docs/CODE-SIGNING.md) names
+the people responsible and what will be signed. OpenSite sends nothing to its makers: [privacy](docs/PRIVACY.md). To remove it: [uninstall](docs/INSTALL.md#remove).
+
 ## Licence
 
 [Apache-2.0](LICENSE).

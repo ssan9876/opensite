@@ -7,8 +7,7 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
     <EnableDefaultContentItems>false</EnableDefaultContentItems>
-    <Description>OpenSite Distribution Point</Description>
-    <Product>OpenSite</Product>
+    <AssemblyTitle>OpenSite Distribution Point</AssemblyTitle>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="OpenSite.Server.Tests" />
