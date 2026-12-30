@@ -22,7 +22,7 @@ try {
   const group = dialog.getByLabel('Group', { exact: true }); await group.waitFor(); assert.equal(await chosen(group), -1)
   await click('Next >', dialog); await dialog.getByText('Find and choose a group.').waitFor()
   await group.getByRole('option', { name: /OpenSite Admin/ }).click(); await click('Next >', dialog)
-  await dialog.getByLabel(/Full Administrator/).check(); await click('Next >', dialog); await click('Next >', dialog); await click('Create', dialog); await click('Close', dialog)
+  await dialog.getByLabel(/Full Administrator/).check(); await click('Next >', dialog); await click('Next >', dialog); await click('Create', dialog); await click('Close', dialog.locator('.wizard'))
   assert.equal(sent.find(x => x[0] === '/admin-groups')[1].guid, 'g1')
 
   // A chosen user that a new search hides is no longer chosen.
