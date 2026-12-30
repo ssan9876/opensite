@@ -27,6 +27,6 @@ export async function access({ browser, url, password, shots }) {
   await dialog.getByLabel('Allowed addresses').fill('10.1.2.3/24'); await shot(page, 'settings'); await click('OK', dialog); await dialog.waitFor({ state: 'hidden' })
   const other = await open(false); await other.getByRole('heading', { name: 'Use the desktop app' }).waitFor(); await shot(other, 'refused'); await other.context().close()
   await click('Console Access', ribbon); assert.equal(await dialog.getByLabel('Allowed addresses').inputValue(), '10.1.2.0/24'); await dialog.getByLabel('Only allow approved consoles').first().uncheck(); await dialog.getByLabel('Allowed addresses').fill(''); await click('OK', dialog); await dialog.waitFor({ state: 'hidden' })
-  await click('Administration', tree); await click('Administration', page.locator('.crumbs')); await shot(page, 'overview')
+  await click('Administration', tree); await page.locator('.overview h1').waitFor(); await shot(page, 'overview')
   await page.context().close()
 }

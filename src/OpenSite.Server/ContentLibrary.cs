@@ -57,6 +57,7 @@ public sealed class ContentLibrary(Database data, DpNotifier notifier, Notifier 
         {
             _clean = false;
             _cleaned = DateTime.UtcNow;
+            Api.UploadApi.Clean(SourceFolder);
             // The version before the current one stays, because distribution points may still be copying it
             await db.ExecuteAsync("""
                 delete from content c using package p left join os_image i on i.id = p.image_id where p.id = c.package_id and c.id <> p.content_id and not c.pinned
@@ -168,7 +169,7 @@ public sealed class ContentLibrary(Database data, DpNotifier notifier, Notifier 
     /// <summary>Folders that packages may come from. Everything else on the server is off limits, whoever asks.</summary>
     public async Task<string[]> Roots(NpgsqlConnection db) => [SourceFolder, .. await db.ExecuteScalarAsync<string[]>("select source_roots from content_settings") ?? []];
 
-    static bool Inside(string path, string root)
+    public static bool Inside(string path, string root)
     {
         var how = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
@@ -219,7 +220,7 @@ public sealed class ContentLibrary(Database data, DpNotifier notifier, Notifier 
             foreach (var e in dir.EnumerateFileSystemInfos().OrderBy(e => e.Name, StringComparer.Ordinal))
             {
                 var relative = prefix + e.Name;
-                if (relative.EndsWith(".opensite-upload")) continue;
+                if (relative.EndsWith(Api.UploadApi.Unfinished)) continue;
                 if (e.LinkTarget is not null) throw new ContentException($"{relative} is a link. Links are not followed in package sources.");
                 if (e is DirectoryInfo d) { Walk(d, relative + "/"); continue; }
                 if (Manifest.PathProblem(relative) is { } problem) throw new ContentException($"\"{relative}\" {problem}.");

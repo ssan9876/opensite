@@ -267,12 +267,6 @@ public sealed class ContentTests(SiteFixture site) : IClassFixture<SiteFixture>
             Assert.Contains("a.txt", await admin.GetStringAsync($"/api/packages/{id}/files"));
             Assert.Equal("a.txt", (await admin.GetFromJsonAsync<JsonElement>("/api/sources?path=" + Uri.EscapeDataString(outside))).GetProperty("files")[0].GetProperty("name").GetString());
 
-            using var body = new ByteArrayContent([1, 2, 3]);
-            foreach (var p in new[] { "../evil.txt", "a/../../evil.txt", "/x/evil.txt", "C:/evil.txt", "alone.txt", "a\\..\\evil.txt" }) await Refused(await admin.PutAsync("/api/sources/upload?path=" + Uri.EscapeDataString(p), new ByteArrayContent([1])));
-            using var large = new ByteArrayContent(new byte[3 * 1024 * 1024]);
-            await Json(await admin.PutAsync("/api/sources/upload?path=" + Uri.EscapeDataString("uploaded/deep/file one.bin"), large));
-            Assert.Equal(3 * 1024 * 1024, new FileInfo(Path.Combine(Source("uploaded"), "deep", "file one.bin")).Length);
-
             var empty = await Package(admin, "Empty", Directory.CreateDirectory(Path.Combine(outside, "none")).FullName);
             Assert.Contains("no files", (await Until("failed", () => Row(admin, "/api/packages", empty), r => r.GetProperty("status").GetString() == "Failed")).GetProperty("error").GetString());
         }

@@ -1,0 +1,25 @@
+name: Bug report
+description: Something does not work as described
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Remove passwords, product keys, names and addresses that you do not want to be public.
+  - type: input
+    id: version
+    attributes: { label: Version, description: "Shown under Help > About, or by `opensite-server version`" }
+    validations: { required: true }
+  - type: input
+    id: system
+    attributes: { label: System of the site server, placeholder: Ubuntu 24.04 x64 }
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes: { label: What did you do, and what happened? }
+    validations: { required: true }
+  - type: textarea
+    id: expected
+    attributes: { label: What did you expect? }
+  - type: textarea
+    id: log
+    attributes: { label: Log, description: "Where to find it: docs/ADMIN.md, When something is wrong", render: text }

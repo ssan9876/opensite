@@ -1,4 +1,6 @@
-# SCCM-style endpoint management platform: build plan
+# Development log
+
+The original plan of OpenSite, and what was built and tested in each version. To use OpenSite, start with the [README](README.md).
 
 Working name: **OpenSite** (placeholder; rename any time before Phase 1).
 Status, 2026-12-27: Phases 1 to 7 built; see the status sections below. A real Windows 11 was installed in the emulated lab. **Real hardware is still to be tested**, and so is capturing a real Windows.
@@ -277,7 +279,7 @@ distribution point service. The review did not cover the desktop app, the parser
 Still open:
 - Everything that needs a real Windows image.
 - Sign-in through OIDC.
-- Before publishing: a name, a licence, and the points under "What publishing publicly adds".
+- Before publishing: a final name, and the points under "What publishing publicly adds".
 
 ### Software updates
 WSUS only runs on Windows, so agents scan with the Windows Update API while the site controls
@@ -335,8 +337,7 @@ Settled 2026-12-24:
 - Third-party components (iPXE, wimboot, wimlib) keep their own licences; include notices and check terms before bundling.
 - Secure defaults: no default passwords, unknown-computer imaging off, a security contact in the README.
 
-Still open, needed before the first public release: **project licence** (suggested: Apache-2.0,
-permissive with a patent grant) and **final name**.
+Licence: Apache-2.0, chosen on 2026-12-29. Still open: whether **OpenSite** stays the final name.
 
 ### Added after Phase 7 (0.8.0)
 
@@ -353,6 +354,16 @@ Tested with a Samba domain, and with a Microsoft domain controller on 2026-12-27
 How far this is proven: a complete installation from PXE took 2 hours 25 minutes before the last two fixes. With them, only the part from the first start of the new
 Windows was run again, from a saved disk. A complete run with the final version, real hardware, joining a domain and signing in to the new Windows are still open.
 If the agent did not start at all during the first start, nothing recovered the installation; see 0.9.0.
+
+### 0.11.0
+
+Uploads from the administrator's PC were rebuilt: in parts, with resume, unpacking of `.zip` files, and a page that starts with the file. Guides, policies and GitHub workflows for others to use the project.
+Fixed: with PostgreSQL 18, deleting something that is in use gave a server error instead of the reason, because that version reports it with another code.
+
+Tested on Windows 11 Arm64 with PostgreSQL 18: 161 unit and integration tests, and the browser test with a real site, for the first time since 0.9.1. A real Windows 11 ISO (7.66 GB)
+was sent through the browser while the server was restarted; it arrived identical and became an operating system image and a boot image.
+Seen twice and not explained: the test `An_application_for_the_signed_in_user_waits_for_one` found no report from its pretend computer. It did not happen in the runs after that.
+**Not tested:** this version with real agents or distribution points, an upload over a slow network, and an installation of a computer.
 
 ### 0.10.0
 

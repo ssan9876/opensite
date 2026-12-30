@@ -45,7 +45,7 @@ export async function distribution({ page, tree, ribbon, dialog, fill, click, sh
   }
   try {
     await node('Software Library'); await node('Packages'); await click('Create Package', ribbon); await fill('Name', 'Lab Tool', dialog); await fill('Manufacturer', 'Contoso', dialog); await fill('Version', '1.0', dialog); await next()
-    await dialog.getByRole('button', { name: /source$/ }).waitFor(); await dialog.getByLabel('Upload folder').setInputFiles(source); await dialog.getByText('install.cmd').waitFor(long); await shot('package-source'); await next()
+    await click('Or use files that are already on the site server', dialog); await dialog.getByRole('button', { name: /source$/ }).waitFor(); await dialog.getByLabel('Upload folder').setInputFiles(source); await dialog.getByText('install.cmd').waitFor(long); await shot('package-source'); await next()
     await dialog.getByLabel(/The site server itself/).check(); await dialog.getByLabel(/All servers/).check(); await shot('package-distribution'); await next(); await shot('package-summary'); await click('Create', dialog); await click('Close', wizard)
     await row(/Lab Tool.*Ready/).click(long); await tab('Files'); await page.getByRole('cell', { name: 'files/data.bin' }).waitFor(); await tab('Content Status')
     if (process.env.LINUX_DP) { await page.getByRole('cell', { name: 'Downloading' }).first().waitFor(); await shot('package-progress') }
@@ -61,7 +61,7 @@ export async function distribution({ page, tree, ribbon, dialog, fill, click, sh
       // Stops halfway through an update and picks up again
       await click('Properties', ribbon); await fill('Speed limit (Mbit/s)', '16', dialog); await click('OK', dialog); await dialog.waitFor({ state: 'hidden' })
       writeFileSync(`${source}/files/more.bin`, randomBytes(30 * 1048576)); appendFileSync(`${source}/install.cmd`, ' again')
-      await node('Software Library'); await node('Packages'); await row(/Lab Tool/).dblclick(); await next(); await dialog.getByLabel('Upload folder').setInputFiles(source); await next(); await dialog.getByText(/Wait until the upload/).waitFor(); await dialog.getByText('Cancel upload').waitFor({ state: 'hidden', ...long }); await next(); await click('Save', dialog); await click('Close', wizard)
+      await node('Software Library'); await node('Packages'); await row(/Lab Tool/).dblclick(); await next(); await dialog.getByLabel('Upload folder').setInputFiles(source); await next(); await dialog.getByText(/Wait until the upload/).waitFor(); await dialog.getByText('Stop upload').waitFor({ state: 'hidden', ...long }); await next(); await click('Save', dialog); await click('Close', wizard)
       await row(/Lab Tool/).click(); await click('Update Content', ribbon); await click('Update', dialog.locator('footer'))
       const count = () => readdirSync(store, { recursive: true }).filter(f => !f.endsWith('.tmp') && statSync(`${store}/${f}`).isFile()).length, before = files.length
       for (let i = 0; i < 240 && count() < before + 3; i++) await wait(250)

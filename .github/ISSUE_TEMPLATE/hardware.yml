@@ -1,0 +1,26 @@
+name: Hardware report
+description: Installing Windows on a certain computer worked, or did not
+labels: [hardware]
+body:
+  - type: input
+    id: model
+    attributes: { label: Computer model, placeholder: Dell Latitude 5440 }
+    validations: { required: true }
+  - type: dropdown
+    id: result
+    attributes: { label: Result, options: [Worked, Worked with extra drivers, Did not work] }
+    validations: { required: true }
+  - type: dropdown
+    id: start
+    attributes: { label: Started from, options: [Network (PXE), USB stick, Installed Windows] }
+    validations: { required: true }
+  - type: dropdown
+    id: secure
+    attributes: { label: Secure Boot, options: ["On", "Off", "Not known"] }
+  - type: input
+    id: version
+    attributes: { label: OpenSite version and Windows version }
+    validations: { required: true }
+  - type: textarea
+    id: details
+    attributes: { label: Details, description: "Network card, drivers, and the last lines of the log if it failed" }

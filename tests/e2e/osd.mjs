@@ -1,6 +1,8 @@
 // Part of the console test: images, a task sequence and its deployment with all safeguards. No computer is started and network boot stays off.
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { crc32 } from 'node:zlib'
 
 /** A file with a real .wim header and description, but no Windows in it. */
 function fakeWim(...names) {
@@ -10,13 +12,26 @@ function fakeWim(...names) {
   return Buffer.concat([head, body, xml])
 }
 
+/** A .zip file without compression. */
+function zip(files) {
+  const parts = [], list = []; let at = 0
+  for (const [name, data] of Object.entries(files)) {
+    const n = Buffer.from(name), h = Buffer.alloc(30), c = Buffer.alloc(46)
+    h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(20, 4); h.writeUInt32LE(crc32(data), 14); h.writeUInt32LE(data.length, 18); h.writeUInt32LE(data.length, 22); h.writeUInt16LE(n.length, 26)
+    c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); c.writeUInt16LE(20, 6); h.copy(c, 16, 14, 28); c.writeUInt32LE(at, 42)
+    parts.push(h, n, data); list.push(c, n); at += 30 + n.length + data.length
+  }
+  const e = Buffer.alloc(22), n = Object.keys(files).length; e.writeUInt32LE(0x06054b50, 0); e.writeUInt16LE(n, 8); e.writeUInt16LE(n, 10); e.writeUInt32LE(list.reduce((s, b) => s + b.length, 0), 12); e.writeUInt32LE(at, 16)
+  return Buffer.concat([...parts, ...list, e])
+}
+
 export async function osd({ page, tree, ribbon, dialog, fill, click, shot }) {
   const node = name => tree.getByRole('button', { name, exact: true }).click(), row = name => page.getByRole('row', { name }), wizard = dialog.locator('.wizard').first(), next = () => click('Next >', dialog), long = { timeout: 60000 }
   await node('Software Library'); if (!(await tree.getByRole('button', { name: 'Boot Images' }).isVisible())) await node('Operating Systems')
   const add = async (list, button, name, file, buffer, page3) => {
-    await node(list); await click(button, ribbon); await fill('Name', name, dialog); await next()
-    await dialog.getByLabel('Upload files').setInputFiles({ name: file, mimeType: 'application/octet-stream', buffer }); await dialog.getByLabel('Image file').locator(`option[value="${file}"]`).waitFor({ state: 'attached', ...long })
-    await dialog.getByLabel('Image file').selectOption(file); await next(); await dialog.getByRole('table', { name: 'Editions' }).waitFor(); await page3?.(); await shot(list.toLowerCase().replaceAll(' ', '-') + '-wizard'); await next()
+    await node(list); await click(button, ribbon); await dialog.getByLabel('Upload files').setInputFiles({ name: file, mimeType: 'application/octet-stream', buffer }); await dialog.getByText(/was sent/).waitFor(long); await shot(list.toLowerCase().replaceAll(' ', '-') + '-upload'); await next()
+    await dialog.getByRole('table', { name: 'Editions' }).waitFor(); await page3?.(); await shot(list.toLowerCase().replaceAll(' ', '-') + '-wizard'); await next(); assert.notEqual(await dialog.getByLabel('Name', { exact: true }).inputValue(), '', 'a name is suggested'); await fill('Name', name, dialog); await next()
+    assert(await dialog.getByLabel(/The site server itself/).isChecked(), 'the site server is chosen at first')
     await dialog.getByLabel(/The site server itself/).check(); await next(); await click('Import', dialog); await click('Close', wizard); await row(new RegExp(`${name}.*Ready.*1 of 1`)).click(long)
   }
   await add('Boot Images', 'Add Boot Image', 'WinPE x64', 'winpe.wim', fakeWim('Windows PE'), async () => assert.equal(await dialog.getByLabel('Start this image').inputValue(), '1'))
@@ -24,8 +39,20 @@ export async function osd({ page, tree, ribbon, dialog, fill, click, shot }) {
   await click('Versions', ribbon); await dialog.getByRole('cell', { name: '1 (current)' }).waitFor(); await dialog.getByLabel('Note for version 1').fill('First release'); await dialog.getByLabel('Always keep version 1').click(); await dialog.locator('[aria-label="Always keep version 1"]:checked').waitFor(); await shot('image-versions'); await click('Close', dialog.locator('footer'))
 
   // A wrong file is refused with an explanation
-  await click('Add Operating System Image', ribbon); await fill('Name', 'Broken', dialog); await next(); await dialog.getByLabel('Upload files').setInputFiles({ name: 'broken.wim', mimeType: 'application/octet-stream', buffer: Buffer.from('not an image') })
-  await dialog.getByLabel('Image file').locator('option[value="broken.wim"]').waitFor({ state: 'attached' }); await dialog.getByLabel('Image file').selectOption('broken.wim'); await next(); await dialog.getByText(/not a Windows image/).waitFor(); await click('Cancel', dialog)
+  await click('Add Operating System Image', ribbon); await next(); await dialog.getByText(/Send an image file first/).waitFor(); await shot('upload-empty')
+  await dialog.getByLabel('Upload files').setInputFiles({ name: 'broken.wim', mimeType: 'application/octet-stream', buffer: Buffer.from('not an image') }); await dialog.getByText(/not a Windows image/).waitFor()
+
+  // The connection breaks during a large file. It goes on by itself, and nothing is sent again that has arrived
+  const files = (process.env.WORK ?? 'shots') + '/files'; mkdirSync(files, { recursive: true }); writeFileSync(files + '/large.wim', Buffer.concat([fakeWim('Large'), Buffer.alloc(40 << 20)])); copyFileSync(files + '/large.wim', files + '/second.wim'); let tries = 0; const offsets = []
+  await page.route(/\/api\/uploads\?/, r => { const at = Number(new URL(r.request().url()).searchParams.get('offset')); offsets.push(at); return at > 0 && tries++ < 2 ? r.abort('connectionreset') : r.continue() })
+  await dialog.getByLabel('Upload files').setInputFiles(files + '/large.wim'); await dialog.getByText('Trying again…').waitFor(long); await shot('upload-retry'); await dialog.getByText(/large\.wim.*was sent/).waitFor(long)
+  assert.equal(offsets.filter(o => o === 0).length, 1, 'the first part was sent once'); await page.unroute(/\/api\/uploads\?/)
+  // Stopped by hand, then continued
+  await page.route(/\/api\/uploads\?/, async r => { await new Promise(ok => setTimeout(ok, 1500)); return r.continue().catch(() => {}) })
+  await dialog.getByLabel('Upload files').setInputFiles(files + '/second.wim'); await click('Stop upload', dialog); await dialog.getByText(/The upload was stopped/).waitFor(); await page.unroute(/\/api\/uploads\?/); await click('Continue upload', dialog); await dialog.getByText(/second\.wim.*was sent/).waitFor(long)
+  // What nothing uses can be deleted; what an image uses cannot
+  await click('↑ Up', dialog); await click('Delete second', dialog); await click('Delete for good', dialog); await dialog.getByRole('button', { name: '▸ second' }).waitFor({ state: 'hidden' })
+  await click('Delete winpe', dialog); await click('Delete for good', dialog); await dialog.getByText(/WinPE x64 uses these files/).waitFor(); await shot('upload-delete'); await click('Cancel', dialog)
 
   await node('Task Sequences'); await click('Create Task Sequence', ribbon); await fill('Name', 'Install Windows 11', dialog); await dialog.getByLabel('Boot image').selectOption('WinPE x64'); await shot('sequence-general'); await next()
   await dialog.getByLabel('Image', { exact: true }).selectOption('Windows 11'); await dialog.getByLabel('Edition').selectOption('2: Windows 11 Enterprise'); await shot('sequence-image'); await next()
@@ -36,8 +63,15 @@ export async function osd({ page, tree, ribbon, dialog, fill, click, shot }) {
   await row(/Install Windows 11/).click(); await page.getByRole('cell', { name: 'Format and Partition Disk' }).waitFor(); await shot('task-sequences')
   // Drivers: a package for a model, seen under Drivers, and used by Windows PE
   const inf = Buffer.from('[Version]\r\nSignature="$WINDOWS NT$"\r\nClass=Net\r\nClassGuid={4d36e972-e325-11ce-bfc1-08002be10318}\r\nProvider=%P%\r\nDriverVer=06/21/2025,1.2.3.4\r\n[Manufacturer]\r\n%P%=Models,NTamd64\r\n[Models.NTamd64]\r\n%D%=Install,PCI\\VEN_1AF4&DEV_1041\r\n[Strings]\r\nP="Contoso"\r\nD="Contoso Network Card"\r\n')
-  await node('Driver Packages'); await click('Create Driver Package', ribbon); await fill('Name', 'Contoso Model 7', dialog); await next(); await fill('Computer models', 'Model 7*', dialog); await shot('driver-package'); await next()
-  await dialog.getByLabel('Upload files').setInputFiles({ name: 'contoso.inf', mimeType: 'text/plain', buffer: inf }); await dialog.getByText('contoso.inf').first().waitFor(long); await next(); await dialog.getByLabel(/The site server itself/).check(); await next(); await click('Create', dialog); await click('Close', wizard)
+  await node('Driver Packages'); await click('Create Driver Package', ribbon)
+  await dialog.getByLabel('Upload files').setInputFiles({ name: 'sp12345.exe', mimeType: 'application/octet-stream', buffer: Buffer.from('MZ') }); await dialog.getByText(/has to be unpacked first/).waitFor()
+  // A folder that is dropped on the page
+  await dialog.getByRole('group', { name: 'Send from this computer' }).evaluate((to, text) => {
+    const file = (name, data) => ({ isFile: true, isDirectory: false, name, file: ok => ok(new File([data], name, { lastModified: 1750000000000 })) }), folder = (name, inside) => ({ isFile: false, isDirectory: true, name, createReader: () => { let given = false; return { readEntries: ok => { ok(given ? [] : inside); given = true } } } })
+    const e = new Event('drop', { bubbles: true, cancelable: true }); e.dataTransfer = { items: [{ webkitGetAsEntry: () => folder('Dropped', [folder('net', [file('a.inf', text), file('a.sys', 'x'), file('Thumbs.db', 'x')])]) }] }; to.dispatchEvent(e)
+  }, inf.toString()); await dialog.getByText(/2 files .*were sent/).waitFor(long)
+  await dialog.getByLabel('Upload files').setInputFiles({ name: 'Contoso.zip', mimeType: 'application/zip', buffer: zip({ 'net/contoso.inf': inf, 'net/contoso.sys': Buffer.from('driver') }) }); await dialog.getByText(/sent and unpacked/).waitFor(long); await shot('driver-upload'); await next()
+  assert.equal(await dialog.getByLabel('Name', { exact: true }).inputValue(), 'Contoso'); await fill('Name', 'Contoso Model 7', dialog); await next(); await fill('Computer models', 'Model 7*', dialog); await shot('driver-package'); await next(); await dialog.getByLabel(/The site server itself/).check(); await next(); await click('Create', dialog); await click('Close', wizard)
   await row(/Contoso Model 7.*Ready.*1 of 1/).click(long); await node('Drivers'); await row(/contoso\.inf.*Net.*Contoso.*1\.2\.3\.4/).click(); await page.getByRole('tab', { name: 'Hardware IDs' }).click(); await page.getByText(/VEN_1AF4&DEV_1041/).waitFor(); await shot('drivers')
   await node('Boot Images'); await row(/WinPE x64/).click(); await click('Drivers', ribbon); await dialog.getByLabel(/Contoso Model 7/).check(); await shot('boot-image-drivers'); await click('OK', dialog); await dialog.waitFor({ state: 'hidden' })
 

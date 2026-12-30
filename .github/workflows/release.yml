@@ -1,0 +1,33 @@
+# A tag such as v0.11.0 makes a draft release. Somebody tests it and publishes it by hand.
+name: Release
+on:
+  push: { tags: ["v*"] }
+permissions: { contents: write }
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: { DOTNET_NOLOGO: "true", DOTNET_CLI_TELEMETRY_OPTOUT: "true" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with: { dotnet-version: 10.0.x }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
+      - name: The tag must match the version
+        run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/.*<Version>\(.*\)<\/Version>.*/\1/p' Directory.Build.props)"
+      - run: sudo apt-get update -q && sudo apt-get install -yq rpm
+      - run: bash packaging/build.sh
+      - name: Collect the files
+        run: |
+          bash packaging/linux/package.sh release
+          for a in x64 arm64; do
+            cp "artifacts/win-$a/OpenSiteServerSetup.exe" "release/OpenSiteServerSetup-$a.exe"
+            cp "artifacts/win-$a/OpenSiteConsole.exe" "release/OpenSiteConsole-$a.exe"
+          done
+          cd release && sha256sum * > ../SHA256SUMS && mv ../SHA256SUMS . && cat SHA256SUMS
+      - name: Make a draft release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          awk -v v="${GITHUB_REF_NAME#v}" '$0 == "## " v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" release/* --draft --title "OpenSite ${GITHUB_REF_NAME#v}" --notes-file notes.md

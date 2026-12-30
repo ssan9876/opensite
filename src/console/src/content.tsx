@@ -2,6 +2,7 @@ import { ReactNode, useEffect, useRef, useState } from 'react'
 import { api, can, Me, when } from './api'
 import { Loaded } from './devices'
 import { Dialog, Field, FormDialog, Select, Step, Text, WizardPages } from './ui'
+import { SourcePicker } from './upload'
 
 type Done = { onClose: () => void; onDone: () => void }
 const problem = (e: string) => e && <p className="banner error" role="alert">{e}</p>
@@ -28,6 +29,11 @@ export function useList(path: string) {
   return [rows, error] as const
 }
 
+/** The site server itself is chosen at first: content there takes no extra space, and content that is nowhere cannot be used. */
+export function useBuiltIn(on: boolean, setDps: (n: number[]) => void) {
+  useEffect(() => { if (on) api('GET', '/distribution-points').then((l: any[]) => setDps(l.filter(p => p.builtIn).map(p => p.id)), () => {}) }, [])
+}
+
 export function Targets({ dps, groups, setDps, setGroups }: { dps: number[]; groups: number[]; setDps: (n: number[]) => void; setGroups: (n: number[]) => void }) {
   const [points, e1] = useList('/distribution-points'), [sets, e2] = useList('/dp-groups')
   return <><Checks legend="Distribution points" items={points.map(p => ({ id: p.id, label: p.hostName, hint: p.builtIn ? 'The site server itself. Uses no extra disk space.' : p.status === 'Online' ? undefined : p.status }))} chosen={dps} onChange={setDps} none="Loading…" /><br />
@@ -41,54 +47,13 @@ export function Distribute({ pack, kind = 'packages', onClose, onDone }: { pack:
     <p>Choose where this content should be. New versions follow by themselves. Clearing a box deletes the content there.</p>{t && <Targets dps={t.dpIds} groups={t.groupIds} setDps={dpIds => setT({ ...t, dpIds })} setGroups={groupIds => setT({ ...t, groupIds })} />}{problem(error)}</FormDialog>
 }
 
-function send(path: string, file: File, onBytes: (n: number) => void, signal: AbortSignal) {
-  return new Promise<{ folder: string }>((ok, bad) => {
-    const x = new XMLHttpRequest()
-    x.open('PUT', '/api/sources/upload?path=' + encodeURIComponent(path)); x.setRequestHeader('X-OpenSite', '1'); x.setRequestHeader('Content-Type', 'application/octet-stream')
-    x.upload.onprogress = e => onBytes(e.loaded)
-    x.onload = () => { let d: any = null; try { d = JSON.parse(x.responseText) } catch { /* not JSON */ } x.status < 300 ? ok(d) : bad(new Error(d?.error ?? `${path}: the server answered with error ${x.status}.`)) }
-    x.onerror = () => bad(new Error('The connection was lost during the upload.')); x.onabort = () => bad(new Error('The upload was cancelled.'))
-    signal.addEventListener('abort', () => x.abort()); x.send(file)
-  })
-}
-
-/** Picks a folder on the site server, or sends files there first. */
-export function SourcePicker({ value, suggested, onChange, onBusy, onOpen }: { onOpen?: (at: any) => void; value: string; suggested: string; onChange: (path: string) => void; onBusy: (busy: boolean) => void }) {
-  const [at, setAt] = useState<any>(null), [error, setError] = useState(''), [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
-  const stop = useRef<AbortController | null>(null), folder = useRef<HTMLInputElement>(null), files = useRef<HTMLInputElement>(null)
-  const open = (path: string) => api('GET', '/sources?path=' + encodeURIComponent(path)).then(r => { setAt(r); setError(''); onChange(r.path); onOpen?.(r) }, e => setError(e.message))
-  useEffect(() => { open(value).catch(() => {}); folder.current?.setAttribute('webkitdirectory', ''); return () => stop.current?.abort() }, [])
-  const upload = async (list: FileList | null, whole: boolean) => {
-    if (!list?.length) return
-    const all = [...list], total = all.reduce((s, f) => s + f.size, 0), base = (suggested.replace(/[<>:"|?*\\/\x00-\x1f]/g, '_').replace(/[. ]+$/, '') || 'Upload'); let done = 0
-    stop.current = new AbortController(); setError(''); setProgress({ done, total }); onBusy(true)
-    try {
-      let top = ''
-      for (const f of all) {
-        const inside = whole ? f.webkitRelativePath.split('/').slice(1).join('/') : f.name
-        const r = await send(`${base}/${inside}`, f, n => setProgress({ done: done + n, total }), stop.current.signal)
-        done += f.size; top = r.folder.slice(0, r.folder.length - inside.split('/').slice(0, -1).reduce((s, p) => s + p.length + 1, 0))
-      }
-      await open(top)
-    } catch (e: any) { setError(e.message) } finally { setProgress(null); onBusy(false); if (folder.current) folder.current.value = ''; if (files.current) files.current.value = '' }
-  }
-  return <>
-    <p className="line"><strong>{at?.path || 'Folders on the site server'}</strong></p>
-    <div className="picker" role="group" aria-label="Source folder">{at?.path && <button type="button" onClick={() => open(at.parent ?? '')}>↑ Up</button>}
-      {at?.folders.map((f: any) => <button key={f.path} type="button" onClick={() => open(f.path)}>▸ {f.name}</button>)}{at?.files.map((f: any) => <p key={f.name}>{f.name}<small>{size(f.size)}</small></p>)}{at?.path && !at.folders.length && !at.files.length && <p>This folder is empty.</p>}</div>
-    <p className="line">Or send from this computer: <button type="button" disabled={!!progress} onClick={() => folder.current?.click()}>Folder…</button><button type="button" disabled={!!progress} onClick={() => files.current?.click()}>Files…</button>
-      {progress && <><progress max={progress.total || 1} value={progress.done} aria-label="Upload" /> {size(progress.done)} of {size(progress.total)} <button type="button" className="small" onClick={() => stop.current?.abort()}>Cancel upload</button></>}</p>
-    <input ref={folder} type="file" multiple hidden aria-label="Upload folder" onChange={e => upload(e.target.files, true)} /><input ref={files} type="file" multiple hidden aria-label="Upload files" onChange={e => upload(e.target.files, false)} />
-    {problem(error)}</>
-}
-
 export function PackageWizard({ pack, me, onClose, onDone }: { pack?: any; me: Me } & Done) {
   const [f, setF] = useState({ name: pack?.name ?? '', manufacturer: pack?.manufacturer ?? '', version: pack?.version ?? '', description: pack?.description ?? '' }), [source, setSource] = useState<string>(pack?.source ?? ''), [error, setError] = useState('')
   const [dps, setDps] = useState<number[]>([]), [groups, setGroups] = useState<number[]>([]), [busy, setBusy] = useState(false), set = (k: keyof typeof f) => (v: string) => setF({ ...f, [k]: v })
   const spread = !pack && can(me, 'content.manage')
   const steps: Step[] = [
     { title: 'General', leave: () => { setError(f.name.trim() ? '' : 'Enter a name.'); return !!f.name.trim() }, body: <><Text label="Name" value={f.name} onChange={set('name')} autoFocus /><Text label="Manufacturer" value={f.manufacturer} onChange={set('manufacturer')} /><Text label="Version" value={f.version} onChange={set('version')} /><Text label="Description" value={f.description} onChange={set('description')} />{problem(error)}</> },
-    { title: 'Source', leave: () => { setError(busy ? 'Wait until the upload has finished, or cancel it.' : source ? '' : 'Open the folder that holds the files, or send files from this computer.'); return !busy && !!source }, body: <><p>The site server copies everything in this folder into its content library. Keep the folder: Update Content reads it again.</p><SourcePicker value={source} suggested={[f.name.trim(), f.version.trim()].filter(Boolean).join(' ')} onChange={p => { setSource(p); setError('') }} onBusy={setBusy} />{problem(error)}</> },
+    { title: 'Source', leave: () => { setError(busy ? 'Wait until the upload has finished, or stop it.' : source ? '' : 'Send the files from this computer, or open their folder on the site server.'); return !busy && !!source }, body: <><p>The site server copies everything in this folder into its content library. Keep the folder: Update Content reads it again.</p><SourcePicker value={source} suggested={[f.name.trim(), f.version.trim()].filter(Boolean).join(' ')} onChange={p => { setSource(p); setError('') }} onBusy={setBusy} />{problem(error)}</> },
     ...(spread ? [{ title: 'Distribution', body: <><p>Computers can only download content from a distribution point that has it. You can change this later.</p><Targets dps={dps} groups={groups} setDps={setDps} setGroups={setGroups} /></> } as Step] : []),
     { title: 'Summary', next: pack ? 'Save' : 'Create', leave: async () => { try { await api(pack ? 'PUT' : 'POST', pack ? `/packages/${pack.id}` : '/packages', { ...f, source, dpIds: dps, groupIds: groups }); onDone(); return true } catch (e: any) { setError(e.message); return false } },
       body: <><dl className="props"><dt>Name</dt><dd>{[f.manufacturer, f.name, f.version].filter(Boolean).join(' ')}</dd><dt>Source folder</dt><dd>{source}</dd>{spread && <><dt>Distribute to</dt><dd>{dps.length + groups.length ? `${dps.length} distribution points and ${groups.length} groups` : 'Nowhere yet'}</dd></>}</dl>{problem(error)}</> },

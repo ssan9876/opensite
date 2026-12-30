@@ -89,7 +89,7 @@ public static class OsdApi
             var dps = (await db.QueryAsync<int>("select t.dp_id from package_target t join package p on p.id = t.package_id where p.image_id = @id", new { id })).ToList();
             string? name;
             try { name = await db.ExecuteScalarAsync<string?>("delete from os_image where id = @id and kind = @kind returning name", new { id, kind }); }
-            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation) { return Auth.Problem(409, "A task sequence uses this image. Change or delete it first."); }
+            catch (PostgresException e) when (e.SqlState is PostgresErrorCodes.ForeignKeyViolation or PostgresErrorCodes.RestrictViolation) { return Auth.Problem(409, "A task sequence uses this image. Change or delete it first."); }
             if (name is null) return Auth.Problem(404, "The image no longer exists.");
             await c.Audit(db, "Delete image", Kind(kind), name);
             library.Signal(clean: true);
@@ -242,7 +242,7 @@ public static class OsdApi
             await using var db = await data.Open();
             string? name;
             try { name = await db.ExecuteScalarAsync<string?>("delete from task_sequence where id = @id returning name", new { id }); }
-            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation) { return Auth.Problem(409, "This task sequence is deployed. Delete its deployments first."); }
+            catch (PostgresException e) when (e.SqlState is PostgresErrorCodes.ForeignKeyViolation or PostgresErrorCodes.RestrictViolation) { return Auth.Problem(409, "This task sequence is deployed. Delete its deployments first."); }
             if (name is null) return Auth.Problem(404, "The task sequence no longer exists.");
             await c.Audit(db, "Delete task sequence", "Task sequence", name);
             return Results.NoContent();
@@ -294,7 +294,7 @@ public static class OsdApi
                 if (!string.IsNullOrEmpty(v)) await db.ExecuteAsync("insert into task_sequence_secret values (@id, @step, @setting, @box) on conflict (sequence_id, step, setting) do update set box = excluded.box", new { id, step = k.Split('/')[0], setting = k.Split('/')[1], box = pki.Protect(v) }, tx);
         }
         catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation) { return Auth.Problem(409, "A task sequence with this name already exists."); }
-        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation) { return Auth.Problem(400, "An application or program in this sequence no longer exists."); }
+        catch (PostgresException e) when (e.SqlState is PostgresErrorCodes.ForeignKeyViolation or PostgresErrorCodes.RestrictViolation) { return Auth.Problem(400, "An application or program in this sequence no longer exists."); }
         await c.Audit(db, created ? "Create task sequence" : "Change task sequence", "Task sequence", r.Name.Trim(), detail: $"{all.Count} steps", tx: tx);
         await tx.CommitAsync();
         return Results.Ok(new { id });
@@ -383,7 +383,7 @@ public static class OsdApi
                 : "update deployment set required = @Required, available_at = @available, deadline = case when @Required then @available::timestamptz end, enabled = @enabled, start = @start, any_time = @any where id = @id returning id", new { id, start, any = r.AnyTime ?? false, r.SequenceId, collection, r.Required, available, enabled, user = c.User().UserName }, tx);
         }
         catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation) { return Auth.Problem(409, "This task sequence is already deployed to that collection."); }
-        catch (PostgresException e) when (e.SqlState is PostgresErrorCodes.ForeignKeyViolation or PostgresErrorCodes.CheckViolation) { return Auth.Problem(400, "Choose a task sequence."); }
+        catch (PostgresException e) when (e.SqlState is PostgresErrorCodes.ForeignKeyViolation or PostgresErrorCodes.RestrictViolation or PostgresErrorCodes.CheckViolation) { return Auth.Problem(400, "Choose a task sequence."); }
         var name = await db.ExecuteScalarAsync<string>("select s.name from deployment d join task_sequence s on s.id = d.sequence_id where d.id = @id", new { id }, tx);
         await c.Audit(db, created ? "Create deployment" : "Change deployment", "Deployment", $"{name} to {target.Name}", detail: $"Operating system, {(r.Required ? "required" : "available")}{(enabled ? "" : ", switched off")}, {(target.Unknown ? "unknown computers" : $"{devices} devices")}", tx: tx);
         await tx.CommitAsync();

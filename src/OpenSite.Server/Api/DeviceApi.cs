@@ -323,7 +323,7 @@ public static class DeviceApi
         }
         catch (QueryException e) { return Auth.Problem(400, e.Message); }
         catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation) { return Auth.Problem(409, "A collection with this name already exists."); }
-        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation) { return Auth.Problem(400, "A device or collection used here no longer exists."); }
+        catch (PostgresException e) when (e.SqlState is PostgresErrorCodes.ForeignKeyViolation or PostgresErrorCodes.RestrictViolation) { return Auth.Problem(400, "A device or collection used here no longer exists."); }
     }
 }
 

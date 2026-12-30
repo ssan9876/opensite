@@ -56,7 +56,7 @@ public static class DriverApi
             var dps = (await db.QueryAsync<int>("select dp_id from package_target where package_id = @id", new { id })).ToList();
             string? name;
             try { name = await db.ExecuteScalarAsync<string?>("delete from package where id = @id and is_driver returning name", new { id }); }
-            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation) { return Auth.Problem(409, "A boot image or a task sequence uses this driver package. Remove it there first."); }
+            catch (PostgresException e) when (e.SqlState is PostgresErrorCodes.ForeignKeyViolation or PostgresErrorCodes.RestrictViolation) { return Auth.Problem(409, "A boot image or a task sequence uses this driver package. Remove it there first."); }
             if (name is null) return Gone();
             await c.Audit(db, "Delete driver package", "Driver package", name);
             library.Signal(clean: true);

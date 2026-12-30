@@ -5,7 +5,7 @@ near your computers. To run something from a package on computers, or to install
 
 ## Packages
 
-**Software Library > Packages > Create Package.** Send a folder from your browser, or pick one on the site server. By default only
+**Software Library > Packages > Create Package.** Drag files or a folder from your PC into the wizard, or pick a folder on the site server. By default only
 `<content folder>/source` can be used. A Full Administrator can allow more under **Sites > Content Sources**, for example a file share path that
 the site server's service account can read.
 
@@ -13,6 +13,16 @@ the site server's service account can read.
 - **Distribute Content** picks distribution points and groups. New versions follow by themselves.
 - **Validate** reads the stored copies again and replaces damaged parts. Each server also does this by itself, every 30 days by default.
 - The previous version is kept so running downloads can finish. Older ones are deleted. Images keep more; see [Versions of an image](IMAGING.md#versions-of-an-image).
+
+## Uploads
+
+Every wizard that takes files works the same way, in the browser and in the Windows app:
+
+- Large files are sent in parts. After an interruption the upload goes on by itself. If you closed the window, choose the same file again.
+- Each upload gets a folder of its own, so it never replaces files that something else uses. To change a package, send the new files under **Properties**.
+- A single `.zip` file is unpacked for driver packages. Elsewhere it stays as it is.
+- Very large files can also be copied to `<content folder>/source` with your own tools, for example `scp`. The service account must be able to read them.
+- Unfinished uploads are deleted after a week. To delete finished ones, see [Free some space](ADMIN.md#free-some-space).
 
 ## Add a distribution point
 
