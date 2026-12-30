@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { api, can, Me, when } from './api'
-import { Checks, SourcePicker, Targets, useList } from './content'
+import { Checks, Targets, useList } from './content'
 import { Loaded } from './devices'
 import { Dialog, Field, FormDialog, Select, Step, Text, WizardPages } from './ui'
+import { SourcePicker } from './upload'
 
 type Done = { onClose: () => void; onDone: () => void }
 const problem = (e: string) => e && <p className="banner error" role="alert">{e}</p>
@@ -45,7 +46,7 @@ function TypeEditor({ type, app, onInfo, onClose, onSave }: { type: Type; app: s
     } catch (e: any) { setError(e.message) }
   }
   const steps: Step[] = [
-    { title: 'Content', leave: () => { const bad = busy ? 'Wait until the upload has finished, or cancel it.' : !t.name.trim() ? 'Enter a name.' : files && !t.source ? 'Open the folder that holds the files, or send files from this computer.' : ''; setError(bad); return !bad }, body: <><Text label="Name" value={t.name} onChange={name => set({ name })} hint="For example the installer type or language." />
+    { title: 'Content', leave: () => { const bad = busy ? 'Wait until the upload has finished, or stop it.' : !t.name.trim() ? 'Enter a name.' : files && !t.source ? 'Send the files from this computer, or open their folder on the site server.' : ''; setError(bad); return !bad }, body: <><Text label="Name" value={t.name} onChange={name => set({ name })} hint="For example the installer type or language." />
       <Tick label="This installation has files" on={files} onChange={on => { setFiles(on); if (!on) { set({ source: null }); setFound([]) } }} />
       {files && <SourcePicker value={t.source ?? ''} suggested={app || 'Application'} onChange={source => { set({ source }); setError('') }} onBusy={setBusy} onOpen={at => setFound(at.files.map((f: any) => f.name).filter((n: string) => /\.msi$/i.test(n)).map((n: string) => at.path + (at.path.includes('\\') ? '\\' : '/') + n))} />}
       {files && found.slice(0, 5).map(p => <p key={p} className="line">{p.split(/[\\/]/).pop()} can fill in the commands and detection. <button type="button" onClick={() => use(p)}>Use its details</button></p>)}

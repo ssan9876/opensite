@@ -50,6 +50,7 @@ public sealed class SiteFixture : IAsyncLifetime
         await SetupIsProtected();
         var ok = await Client(Data.SetupToken()).PostAsJsonAsync("/api/setup/install", Request());
         if (!ok.IsSuccessStatusCode) throw new Exception(await ok.Content.ReadAsStringAsync());
+        Assert.Equal("ok", await Client().GetStringAsync("/healthz"));
     }
 
     async Task SetupIsProtected()
@@ -57,6 +58,7 @@ public sealed class SiteFixture : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, (await Client().GetAsync("/api/setup/begin")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Client("wrong").PostAsJsonAsync("/api/setup/install", Request())).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await Client().GetAsync("/api/site")).StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await Client().GetAsync("/healthz")).StatusCode);
         var weak = await Client(Data.SetupToken()).PostAsJsonAsync("/api/setup/install", Request("short"));
         Assert.Equal(HttpStatusCode.BadRequest, weak.StatusCode);
         Assert.False(File.Exists(Data.ConfigFile));

@@ -35,7 +35,7 @@ Name: opensite-server
 Version: $V
 Release: 1
 Summary: OpenSite site server and management point
-License: Unlicensed-prerelease
+License: Apache-2.0
 AutoReqProv: no
 Requires: glibc, libgcc, libstdc++, openssl-libs, shadow-utils, util-linux
 Recommends: postgresql-server

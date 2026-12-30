@@ -4,6 +4,7 @@ using System.Text.Json;
 using Dapper;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.Extensions.FileProviders;
+using Npgsql;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using OpenSite.Protocol;
 using OpenSite.Server;
@@ -185,6 +186,7 @@ public static class ServerApp
         DeviceApi.Map(api);
         DirectoryApi.Map(api);
         ContentApi.Map(api);
+        UploadApi.Map(api);
         DistributionApi.Map(api);
         SoftwareApi.Map(api);
         OsdApi.Map(api);
@@ -196,6 +198,16 @@ public static class ServerApp
         ClientApi.Map(app);
         DpApi.Map(app);
         app.Map("/api/{**rest}", () => Auth.Problem(404, "Not found.")).WithMetadata(new AnonymousApi());
+
+        // For monitoring tools. Says only whether the site works, so it needs no sign-in.
+        app.MapGet("/healthz", async (Database db, CancellationToken stop) =>
+        {
+            if (!db.IsConfigured) return Results.Text("not set up", statusCode: 503);
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop);
+            limit.CancelAfter(5000);
+            try { await using var link = await db.Open(limit.Token); await link.ExecuteScalarAsync<int>(new CommandDefinition("select 1", cancellationToken: limit.Token)); return Results.Text("ok"); }
+            catch (Exception e) when (e is NpgsqlException or OperationCanceledException) { return Results.Text("database unavailable", statusCode: 503); }
+        });
 
         var files = new ManifestEmbeddedFileProvider(typeof(ServerApp).Assembly, "wwwroot");
         app.UseStaticFiles(new StaticFileOptions { FileProvider = files });

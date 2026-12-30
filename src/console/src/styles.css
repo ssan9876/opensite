@@ -206,9 +206,15 @@ td.line { margin: 0 }
 .log { font: .93em/1.5 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 }
 .wizard .log { max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); padding: 8px }
 .picker { border: 1px solid var(--line); border-radius: var(--radius); height: 210px; overflow: auto; margin-bottom: 10px; padding: 4px }
-.picker button { display: block; width: 100%; border: 0; background: none; text-align: left; padding: 3px 8px }
-.picker p { display: flex; justify-content: space-between; gap: 12px; padding: 3px 8px 3px 24px; margin: 0 }
-.picker small { color: var(--dim) }
+.picker > div { display: flex; align-items: center; gap: 8px; padding-right: 4px }
+.picker > div > button:first-child { flex: 1; min-width: 0; border: 0; background: none; text-align: left; padding: 3px 8px; overflow-wrap: anywhere }
+.picker > div > span { flex: 1; min-width: 0; padding: 3px 0 3px 24px; overflow-wrap: anywhere }
+.picker > p { padding: 3px 8px; margin: 0 }
+.picker small, .drop small { color: var(--dim) }
+.drop { display: grid; justify-items: center; gap: 8px; margin-bottom: 10px; padding: 18px 14px; border: 2px dashed var(--edge); border-radius: var(--radius); text-align: center }
+.drop.over { border-color: var(--accent); background: var(--sel) }
+.drop p { margin: 0 }
+.drop progress { width: 100%; height: 12px }
 .recovery { font-size: 1.25rem; letter-spacing: .04em; user-select: all }
 table.plain { table-layout: auto }
 .plain th { padding: 6px 10px; font-weight: 600; color: var(--dim) }

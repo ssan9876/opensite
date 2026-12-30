@@ -1,28 +1,77 @@
-# OpenSite (working name)
+# OpenSite
 
-SCCM-style management for Windows PCs: site server on Windows or Linux, a familiar console, distribution points,
-imaging and task sequences. Early development; see [PLAN.md](PLAN.md). Not affiliated with Microsoft.
+Manage Windows PCs from your own server: install Windows over the network, deploy software and updates, and keep an inventory.
+The console and the concepts will feel familiar if you know Microsoft Configuration Manager (SCCM). The code is original, and the project is not affiliated with Microsoft.
 
-**Working now (Phases 1 to 7):** installers, setup wizard, web and Windows desktop console, security roles, audit log;
-Windows agent (x64 and Arm64), hardware and software inventory, device collections, Active Directory discovery and sign-in;
-content library, Windows and Linux distribution points, boundary groups; applications, packages, deployments,
-maintenance windows and Software Center; network boot (PXE), boot and operating system images,
-task sequence editor, drivers, boot media and image capture; backup and restore, agents and distribution points that upgrade themselves,
-administrators limited to certain collections, user collections, repeating deployments, software for the signed-in user; Windows updates with rings and approvals; BitLocker with recovery keys.
-**Not yet proven:** real hardware, and capturing a real Windows. Windows 11 was installed only in an emulated lab, and nobody has yet watched OpenSite install a Windows update or install software as the signed-in user. Do not use task sequences on computers you need.
+![Devices in the OpenSite console](docs/images/devices.png)
 
-- [Install guide](docs/INSTALL.md)
-- [Running a site: backup, upgrade, permissions, size](docs/ADMIN.md)
-- [Agents, collections and Active Directory](docs/DEVICES.md)
-- [Content and distribution points](docs/CONTENT.md)
-- [Applications and deployments](docs/SOFTWARE.md)
-- [Windows updates](docs/UPDATES.md)
-- [Installing and capturing Windows](docs/IMAGING.md)
-- [Third-party software](docs/THIRD-PARTY.md)
-- Build: .NET 10 SDK and Node 24, then `bash packaging/build.sh`. Linux packages: `packaging/linux/package.sh`.
-- Test: `dotnet test` (needs PostgreSQL; set `OPENSITE_TEST_DB=host;port;user;password`, login with CREATEDB),
-  then `cd tests/e2e && npm ci && ./run-local.sh <work folder>` for the browser test (`DB` uses the same format).
-  Optional: `tests/lab/samba-ad.sh start` makes a throwaway Active Directory domain. Then set `OPENSITE_TEST_AD` to the command that runs
-  `samba-ad.sh cli` for `dotnet test`, and `AD=1` and `AGENT=<path to opensite-agent exe>` for the browser test.
-  `tests/lab/linux-site.sh` and `tests/lab/fake-winrm.py` provide servers to install distribution points on; see `tests/e2e/distribution.mjs`.
-  `tests/lab/osd.sh` installs a blank virtual PC from the network, from PXE to a managed device. It needs WinPE from the Windows ADK, QEMU and wimtools. Its first lines name the other modes: drivers and capture, boot media, start from Windows.
+> **Before you use it:** OpenSite is young. Windows 11 has been installed with it only in an emulated lab, and **not yet on real hardware**.
+> There has been no professional security audit. Try it in a test network, on computers that may be erased. [What is proven and what is not](#status)
+
+## What it does
+
+- **Install Windows** from the network (PXE), a USB stick or the running system, with a task sequence editor, drivers by model, domain join and BitLocker
+- **Upload from your PC:** drag Windows ISO files, images and driver packages into the browser; interrupted uploads continue
+- **Deploy software** as available or required, with detection rules, dependencies, maintenance windows and a Software Center
+- **Windows updates** with rings, approvals and deadlines
+- **Inventory and collections** by rules, with Active Directory discovery and sign-in
+- **Distribution points** on Windows or Linux, close to your computers
+- **Administration:** roles, limits to certain computers, audit log, encrypted backups, agents that upgrade themselves
+
+The site server runs on Linux or Windows, x64 or Arm64, with PostgreSQL. Managed computers run Windows 10, 11 or Server.
+
+| Add an image | Edit a task sequence |
+|---|---|
+| ![Uploading a Windows image](docs/images/upload.png) | ![The task sequence editor](docs/images/editor.png) |
+
+## Start
+
+On Ubuntu, with a package from **Releases**:
+
+    sudo apt install postgresql
+    sudo -u postgres createuser --createdb --pwprompt opensite
+    sudo apt install ./opensite-server_<version>_amd64.deb
+    sudo cat /var/lib/opensite/setup-token.txt
+
+Then open `https://<server>:8643/` and enter the setup code. **[Getting started](docs/GETTING-STARTED.md)** continues from there to the first installed computer.
+
+## Guides
+
+| | |
+|---|---|
+| [Getting started](docs/GETTING-STARTED.md) | The first computer, step by step |
+| [Install a site server](docs/INSTALL.md) | Requirements, ports, Windows and Linux, unattended setup |
+| [Running a site](docs/ADMIN.md) | Checklist for real use, backup, upgrade, permissions, monitoring, problems |
+| [Installing and capturing Windows](docs/IMAGING.md) | Images, drivers, network boot, task sequences |
+| [Agents, collections and Active Directory](docs/DEVICES.md) | |
+| [Applications and deployments](docs/SOFTWARE.md) | |
+| [Windows updates](docs/UPDATES.md) | |
+| [Content and distribution points](docs/CONTENT.md) | |
+| [How it works](docs/ARCHITECTURE.md) | The parts, and how they trust each other |
+| [Build, test and release](docs/DEVELOPMENT.md) | |
+
+## Status
+
+| Area | How far it is proven |
+|---|---|
+| Site server on Ubuntu | Tested, including upgrade and restore |
+| Site server on Windows, `.rpm` packages | Built, hardly tested |
+| Installing Windows 11 from the network | Works in an emulated lab with Secure Boot. Real hardware: not tested |
+| Capturing a computer | Tested only with a stand-in for Windows |
+| Joining a domain during an installation | Not tested |
+| Agent, inventory, software deployment | Tested on Windows 11. As the signed-in user: not tested |
+| Windows updates | Searching works with the real service. Installing one: not tested |
+| Size | 1,000 simulated agents on one server |
+
+If you try one of these, a [hardware report](../../issues/new/choose) helps a lot, also when everything worked.
+
+## Help and security
+
+Questions and bugs: [issues](../../issues). Security problems: privately, see [SECURITY.md](SECURITY.md). Would you like to help? [CONTRIBUTING.md](CONTRIBUTING.md)
+
+## Licence
+
+[Apache-2.0](LICENSE).
+
+Third-party programs keep their own licences: [list](docs/THIRD-PARTY.md). OpenSite contains no Windows or Windows PE. You need your own media and licences.
+Windows, SCCM and Configuration Manager are trademarks of Microsoft.

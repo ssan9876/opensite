@@ -1,0 +1,47 @@
+name: Test
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: "test-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_USER: opensite_test, POSTGRES_PASSWORD: lab-only-password }
+        ports: ["5441:5432"]
+        options: --health-cmd "pg_isready -U opensite_test" --health-interval 5s --health-retries 10
+    env:
+      OPENSITE_TEST_DB: localhost;5441;opensite_test;lab-only-password
+      DB: localhost;5441;opensite_test;lab-only-password
+      CHANNEL: chrome
+      DOTNET_NOLOGO: "true"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with: { dotnet-version: 10.0.x }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
+      - name: Build everything for Linux
+        run: bash packaging/build.sh linux-x64
+      - name: Server tests
+        run: dotnet test tests/OpenSite.Server.Tests --logger "console;verbosity=normal"
+      - name: Console in a browser
+        run: |
+          cd tests/e2e && npm ci --silent
+          SHOTS="$RUNNER_TEMP/e2e/layout" node layout.mjs
+          SHOTS="$RUNNER_TEMP/e2e/lists" node lists.mjs
+          bash run-local.sh "$RUNNER_TEMP/e2e/site"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: browser-test
+          path: |
+            ${{ runner.temp }}/e2e/**/*.png
+            ${{ runner.temp }}/e2e/site/server.log
+          retention-days: 7

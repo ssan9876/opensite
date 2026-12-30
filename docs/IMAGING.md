@@ -16,8 +16,9 @@ A computer starts Windows PE from the network, from a USB stick or from its inst
 
 1. **Administration > Distribution Points >** your server **> Properties**: switch on **Start computers from the network (PXE)**. The Summary tab says
    whether it is ready. The server must be in the same subnet as the computers, or the router must forward DHCP requests to it.
-2. **Software Library > Boot Images > Add Boot Image**, and **Operating System Images > Add Operating System Image**. Distribute both to that server.
-   The files are never changed; OpenSite adds its own part when a computer starts.
+2. **Software Library > Operating System Images > Add Operating System Image.** Drag the ISO file from your PC into the window. On the page **Image** you can
+   add Windows PE from the same ISO as a boot image. Otherwise use **Boot Images > Add Boot Image**. Distribute both to that server.
+   The files are never changed; OpenSite adds its own part when a computer starts. More about [uploads](CONTENT.md#uploads).
 3. **Task Sequences > Create Task Sequence.** Choose the image and edition, computer name, administrator password, domain and applications. **Edit** opens the full editor.
 4. Make the computer known: it is, if it has the agent. For a new one use **Devices > Import Computer** with its network address (MAC).
    Put it in a collection.
@@ -49,13 +50,13 @@ Your own come from the step Set Variable, or from **Device Variables** and **Col
 
 ## Versions of an image
 
-**Update Content** makes a new version if the file has changed. Three versions are kept unless you change that in Properties, and only the parts that differ need space.
+To use a newer file, open **Properties** and send it. **Update Content** reads the same file again. Both make a new version if something has changed. Three versions are kept unless you change that in Properties, and only the parts that differ need space.
 **Versions** lists them: go back to an earlier one, write a note, or mark one to always keep. Task sequences always use the current version.
 
 ## Drivers
 
-1. Download the maker's driver package for administrators and extract it, so that there are `.inf` files.
-2. **Driver Packages > Create Driver Package.** Enter the models as Windows reports them, such as `Latitude 54*`. Distribute it.
+1. Download the maker's driver package for administrators. A `.zip` file can stay as it is. Unpack an `.exe` or `.cab` file first, so that there are `.inf` files.
+2. **Driver Packages > Create Driver Package.** Drag in the `.zip` file or the folder. Enter the models as Windows reports them, such as `Latitude 54*`. Distribute it.
 3. The step **Auto Apply Drivers** gives each model its package. Without a match it takes the drivers that fit the devices in the computer.
 4. If Windows PE itself lacks a network or disk driver, choose the package under **Boot Images > Drivers**.
 

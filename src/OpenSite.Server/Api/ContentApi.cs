@@ -45,7 +45,7 @@ public static class ContentApi
             var dps = (await db.QueryAsync<int>("select dp_id from package_target where package_id = @id", new { id })).ToList();
             string? name;
             try { name = await db.ExecuteScalarAsync<string?>("delete from package where id = @id and app_type_id is null and image_id is null and not is_driver returning name", new { id }); }
-            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation) { return Auth.Problem(409, "A program of this package is deployed or used in a task sequence. Remove that first."); }
+            catch (PostgresException e) when (e.SqlState is PostgresErrorCodes.ForeignKeyViolation or PostgresErrorCodes.RestrictViolation) { return Auth.Problem(409, "A program of this package is deployed or used in a task sequence. Remove that first."); }
             if (name is null) return Auth.Problem(404, "The package no longer exists.");
             await c.Audit(db, "Delete package", "Package", name);
             library.Signal(clean: true);
@@ -175,42 +175,14 @@ public static class ContentApi
                 var top = (await library.Roots(db)).Any(r => Path.TrimEndingDirectorySeparator(Path.GetFullPath(r)) == Path.TrimEndingDirectorySeparator(dir.FullName));
                 return Results.Ok(new
                 {
-                    path = dir.FullName, parent = top ? "" : dir.Parent?.FullName, folders = dir.EnumerateDirectories().Where(d => d.LinkTarget is null).OrderBy(d => d.Name).Take(1000).Select(d => new { name = d.Name, path = d.FullName }),
-                    files = dir.EnumerateFiles().OrderBy(f => f.Name).Take(1000).Select(f => new { name = f.Name, size = f.Length })
+                    path = dir.FullName, parent = top ? "" : dir.Parent?.FullName, own = ContentLibrary.Inside(dir.FullName, library.SourceFolder), folders = dir.EnumerateDirectories().Where(d => d.LinkTarget is null && !d.Name.EndsWith(UploadApi.Unfinished)).OrderBy(d => d.Name).Take(1000).Select(d => new { name = d.Name, path = d.FullName }),
+                    files = dir.EnumerateFiles().Where(f => !f.Name.EndsWith(UploadApi.Unfinished)).OrderBy(f => f.Name).Take(1000).Select(f => new { name = f.Name, size = f.Length })
                 });
             }
             catch (Exception e) when (e is ContentException or IOException or UnauthorizedAccessException) { return Auth.Problem(400, e.Message); }
         }).Needs(Permissions.AppRead);
-
-        // Files sent from the browser. They land in the site's own source folder, never anywhere else.
-        api.MapPut("/sources/upload", async (string path, HttpContext c, Database data, ContentLibrary library) =>
-        {
-            if (!MayAdd(c)) return Auth.Problem(403, "You do not have permission to do this.");
-            if (Manifest.PathProblem(path) is { } bad) return Auth.Problem(400, $"\"{path}\" {bad}.");
-            if (!path.Contains('/')) return Auth.Problem(400, "Files must be put in a folder.");
-            if (c.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit) limit.MaxRequestBodySize = null;
-            var target = Path.Combine([library.SourceFolder, .. path.Split('/')]);
-            var folder = Path.GetDirectoryName(target)!;
-            if (c.Request.ContentLength is { } size && ContentDownload.FreeSpace(library.SourceFolder) is { } free && free.Free < size + (1L << 29)) return Auth.Problem(400, "There is not enough free space on the site server.");
-            var temp = target + ".opensite-upload";
-            try
-            {
-                Directory.CreateDirectory(folder);
-                await using (var db = await data.Open()) await library.Folder(db, folder); // refuses links that lead elsewhere
-                await using (var f = new FileStream(temp, new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write, Options = FileOptions.Asynchronous })) await c.Request.Body.CopyToAsync(f, c.RequestAborted);
-                File.Move(temp, target, true);
-            }
-            catch (Exception e) when (e is ContentException or IOException or UnauthorizedAccessException or OperationCanceledException)
-            {
-                try { File.Delete(temp); } catch (Exception x) when (x is IOException or UnauthorizedAccessException) { }
-                return Auth.Problem(400, $"{path} could not be saved. {e.Message}");
-            }
-            await using var log = await data.Open();
-            await c.Audit(log, "Upload file", "Package source", path);
-            return Results.Ok(new { folder });
-        }).Needs(Permissions.AppRead);
     }
 
     // Both packages and operating system images start with files on the site server
-    static bool MayAdd(HttpContext c) => Permissions.Has(c.User().Permissions, Permissions.AppManage) || Permissions.Has(c.User().Permissions, Permissions.OsdManage);
+    public static bool MayAdd(HttpContext c) => Permissions.Has(c.User().Permissions, Permissions.AppManage) || Permissions.Has(c.User().Permissions, Permissions.OsdManage);
 }

@@ -2,6 +2,29 @@
 
 For whoever looks after the site server. Setting it up is in [INSTALL.md](INSTALL.md).
 
+## Before you rely on it
+
+- [ ] You have read [what is proven and what is not](../README.md#status), and tried your own computer models on devices that may be erased.
+- [ ] The daily **backup** runs to another machine, its password is kept elsewhere, and you have restored it once on a test server.
+- [ ] The content folder is copied too, or you still have all source files.
+- [ ] **Servers and other important computers** are in a collection with **Protect** on, so that they are never offered an operating system.
+- [ ] Each administrator has an own account with only the roles needed. At least two are Full Administrators, one of them local.
+- [ ] **Console Access** allows only the addresses or consoles you use.
+- [ ] Only the [ports you need](INSTALL.md#ports) are open, and none from the internet.
+- [ ] The account for joining the domain can do nothing else.
+- [ ] A monitoring tool watches the site (below), and someone looks at **System Status**.
+- [ ] New agents and Windows updates reach a small test collection first.
+
+## Watch it
+
+`https://<server>:8643/healthz` answers `ok` with status 200 if the site and its database work, and status 503 if not. It needs no sign-in and says nothing else.
+Most tools must be told to accept the site's own certificate. Also watch the free space of the content folder.
+
+## Free some space
+
+Uploaded files stay in `<content folder>/source` after they were read, because **Update Content** reads them again. In any wizard that takes files, choose
+**Or use files that are already on the site server**. **Delete** removes what no image, package or application uses. The content library itself is cleaned once a day.
+
 ## Back up
 
 **Administration > Site Backup > Properties.** Choose a folder, an hour and a password. The site then writes one encrypted file a day and keeps the newest ones.
@@ -80,8 +103,11 @@ To repeat the test on a **test site**: `dotnet run --project tests/load -c Relea
 |---|---|
 | **Monitoring > System Status** | Problems the site noticed, newest first |
 | **Monitoring > Audit Log** | Who changed what |
+| `https://<server>:8643/healthz` | Whether the server runs and reaches its database |
 | `journalctl -u opensite-server`, or the Windows Application log | The server does not start |
 | `C:\Program Files\OpenSite Agent\agent.log` | One computer: policy, downloads, installations, upgrades |
 | `journalctl -u opensite-dp -u opensite-dp-upgrade` | One Linux distribution point |
+
+**An upload does not finish:** choose the same file again; it goes on where it stopped. If it stops at once, the message says why, usually too little free space.
 
 `opensite-server reset-password <user>` lets a locked-out administrator in again. `opensite-server reset-console-access` allows web browsers and all addresses again. `opensite-server fingerprint` shows the certificate to compare.

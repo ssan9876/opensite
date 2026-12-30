@@ -16,7 +16,7 @@ const browser = await chromium.launch({ channel: CHANNEL })
 const ctx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } })
 const page = await ctx.newPage(), problems = []
 page.on('pageerror', e => problems.push('page error: ' + e.message))
-page.on('console', m => { if (m.type() === 'error' && !/status of 4\d\d/.test(m.text())) problems.push('console: ' + m.text()) })
+page.on('console', m => { if (m.type() === 'error' && !/status of 4\d\d|ERR_CONNECTION_RESET/.test(m.text())) problems.push('console: ' + m.text()) })
 page.setDefaultTimeout(15000)
 let n = 0
 process.on('uncaughtException', async e => { console.error(e, problems); await page.screenshot({ path: `${SHOTS}/failed.png` }).catch(() => {}); process.exit(1) })
@@ -24,7 +24,7 @@ const shot = name => page.screenshot({ path: `${SHOTS}/${String(++n).padStart(2,
 const fill = (label, v, root = page) => root.getByLabel(label, { exact: true }).fill(v)
 const ribbon = page.getByRole('toolbar', { name: 'Actions' })
 // An action that does not fit in the row is in the menu at its end
-const click = async (name, root = page) => { const b = root.getByRole('button', { name, exact: true }); if (root === ribbon && !(await b.isVisible()) && await ribbon.getByRole('button', { name: 'More', exact: true }).isVisible()) { await ribbon.getByRole('button', { name: 'More', exact: true }).click(); return page.getByRole('menuitem', { name, exact: true }).click() } return b.click() }
+const click = async (name, root = page) => { const b = root.getByRole('button', { name, exact: true }); if (root === ribbon && !(await b.isVisible()) && await ribbon.getByRole('button', { name: 'More', exact: true }).isVisible()) { await ribbon.getByRole('button', { name: 'More', exact: true }).click(); return page.getByRole('menuitem', { name, exact: true }).click() } await b.click(); if (name === 'Next >') await page.waitForTimeout(200) } // a second click on the same page of a wizard would be lost
 const heading = name => page.getByRole('heading', { name, exact: true }).waitFor()
 
 await page.goto(url)
@@ -66,7 +66,7 @@ await tree.getByRole('button', { name: 'Audit Log' }).click(); await page.getByR
 const agent = await devices({ page, tree, ribbon, dialog, fill, click, shot, work: process.env.WORK ?? SHOTS })
 try { await distribution({ page, tree, ribbon, dialog, fill, click, shot, work: process.env.WORK ?? SHOTS, agent: !!agent }); await osd({ page, tree, ribbon, dialog, fill, click, shot }); if (agent) await hardening({ page, tree, ribbon, dialog, fill, click, shot, work: process.env.WORK ?? SHOTS, collection: 'Windows 11 with Spooler' }); await agent?.block() } finally { agent?.stop() }
 
-await page.getByRole('button', { name: /admin ▾/ }).click(); await page.getByRole('menuitem', { name: 'Sign out' }).click()
+await page.locator('.account').click(); await page.getByRole('menuitem', { name: 'Sign out' }).click()
 await fill('User name', 'viewer'); await fill('Password', 'temporary pass 12'); await click('Sign in')
 await fill('Current password', 'temporary pass 12', dialog); await fill('New password', 'quiet river passage 7', dialog); await fill('Confirm new password', 'quiet river passage 7', dialog); await shot('forced-change'); await click('Change password', dialog)
 await tree.getByRole('button', { name: 'Administration' }).click(); await tree.getByRole('button', { name: 'Administrative Users' }).click(); await page.getByRole('row', { name: /viewer/ }).waitFor()

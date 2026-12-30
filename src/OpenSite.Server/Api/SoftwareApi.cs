@@ -126,7 +126,7 @@ public static class SoftwareApi
             var name = await Name(db, id);
             var on = (await db.QueryAsync<int>("select distinct t.dp_id from package_target t join package p on p.id = t.package_id join app_type a on a.id = p.app_type_id where a.app_id = @id", new { id })).ToList();
             try { if (await db.ExecuteAsync("delete from application where id = @id", new { id }) == 0) return Auth.Problem(404, "The application no longer exists."); }
-            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation) { return Auth.Problem(409, "This application is deployed, a task sequence uses it, or another application depends on it or replaces it. Remove that first."); }
+            catch (PostgresException e) when (e.SqlState is PostgresErrorCodes.ForeignKeyViolation or PostgresErrorCodes.RestrictViolation) { return Auth.Problem(409, "This application is deployed, a task sequence uses it, or another application depends on it or replaces it. Remove that first."); }
             await c.Audit(db, "Delete application", "Application", name);
             library.Signal(clean: true);
             foreach (var d in on) dps.Wake(d);
@@ -250,7 +250,7 @@ public static class SoftwareApi
         }
         catch (Exception e) when (e is InputException or ContentException) { return Auth.Problem(400, e.Message); }
         catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation) { return Auth.Problem(409, "An application with this name and version already exists."); }
-        catch (PostgresException e) when (e.SqlState is PostgresErrorCodes.ForeignKeyViolation or PostgresErrorCodes.CheckViolation) { return Auth.Problem(400, "Choose other, existing applications as dependencies or replacements."); }
+        catch (PostgresException e) when (e.SqlState is PostgresErrorCodes.ForeignKeyViolation or PostgresErrorCodes.RestrictViolation or PostgresErrorCodes.CheckViolation) { return Auth.Problem(400, "Choose other, existing applications as dependencies or replacements."); }
         library.Signal(clean: true);
         foreach (var d in await db.QueryAsync<int>("select id from distribution_point where not built_in")) dps.Wake(d);
         await SoftwareCatalog.Wake(db, notifier, app.user, await SoftwareCatalog.DeployedTo(db, id.Value));
@@ -294,7 +294,7 @@ public static class SoftwareApi
             }
             catch (InputException e) { return Auth.Problem(400, e.Message); }
             catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation) { return Auth.Problem(409, "Two programs have the same name."); }
-            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation) { return Auth.Problem(409, "A program that is deployed or used in a task sequence cannot be removed."); }
+            catch (PostgresException e) when (e.SqlState is PostgresErrorCodes.ForeignKeyViolation or PostgresErrorCodes.RestrictViolation) { return Auth.Problem(409, "A program that is deployed or used in a task sequence cannot be removed."); }
             await c.Audit(db, "Change programs", "Package", name, detail: string.Join("; ", list.Select(p => p.Name)), tx: tx);
             await tx.CommitAsync();
             await SoftwareCatalog.Wake(db, notifier, c.User().UserName, used);
@@ -393,7 +393,7 @@ public static class SoftwareApi
                 new { id, r.AppId, r.ProgramId, r.CollectionId, r.Uninstall, r.Required, available, deadline, r.AnyTime, r.Restart, r.Quiet, enabled = r.Enabled ?? true, early = r.Required && r.Early, unit = r.RepeatUnit, every = r.RepeatUnit is null ? null : r.RepeatEvery, user = c.User().UserName });
         }
         catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation) { return Auth.Problem(409, "This is already deployed to that collection. Change or delete the existing deployment."); }
-        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation) { return Auth.Problem(400, "The application, program or collection no longer exists."); }
+        catch (PostgresException e) when (e.SqlState is PostgresErrorCodes.ForeignKeyViolation or PostgresErrorCodes.RestrictViolation) { return Auth.Problem(400, "The application, program or collection no longer exists."); }
         if (id is not { } saved) return Auth.Problem(404, "The deployment no longer exists.");
         var info = await db.QuerySingleAsync<(int Collection, int Devices)>("select collection_id, (select count(*)::int from collection_target m where m.collection_id = d.collection_id) from deployment d where id = @saved", new { saved });
         await c.Audit(db, created ? "Create deployment" : "Change deployment", "Deployment", await Describe(db, saved), detail: $"{(r.Uninstall ? "Uninstall" : "Install")}, {(r.Required ? $"required by {deadline:u}" : "available")}, {info.Devices} devices");
