@@ -22,7 +22,9 @@ let n = 0
 process.on('uncaughtException', async e => { console.error(e, problems); await page.screenshot({ path: `${SHOTS}/failed.png` }).catch(() => {}); process.exit(1) })
 const shot = name => page.screenshot({ path: `${SHOTS}/${String(++n).padStart(2, '0')}-${name}.png` })
 const fill = (label, v, root = page) => root.getByLabel(label, { exact: true }).fill(v)
-const click = (name, root = page) => root.getByRole('button', { name, exact: true }).click()
+const ribbon = page.getByRole('toolbar', { name: 'Actions' })
+// An action that does not fit in the row is in the menu at its end
+const click = async (name, root = page) => { const b = root.getByRole('button', { name, exact: true }); if (root === ribbon && !(await b.isVisible()) && await ribbon.getByRole('button', { name: 'More', exact: true }).isVisible()) { await ribbon.getByRole('button', { name: 'More', exact: true }).click(); return page.getByRole('menuitem', { name, exact: true }).click() } return b.click() }
 const heading = name => page.getByRole('heading', { name, exact: true }).waitFor()
 
 await page.goto(url)
@@ -47,7 +49,7 @@ await fill('User name', 'admin'); await fill('Password', 'wrong password!'); awa
 await fill('Password', password); await shot('sign-in'); await click('Sign in')
 await page.getByRole('row', { name: /LAB/ }).click(); await page.getByRole('tab', { name: 'Certificate' }).click(); await shot('sites')
 
-const tree = page.getByRole('navigation', { name: 'Console' }), ribbon = page.getByRole('toolbar', { name: 'Actions' }), dialog = page.getByRole('dialog')
+const tree = page.getByRole('navigation'), dialog = page.getByRole('dialog')
 await tree.getByRole('button', { name: 'Servers and Site System Roles' }).click(); await page.getByRole('row', { name: /Site server/ }).click(); await page.getByText('OK', { exact: true }).first().waitFor(); await shot('servers')
 await tree.getByRole('button', { name: 'Administrative Users' }).click(); await page.getByRole('row', { name: /admin/ }).waitFor()
 await click('Add User', ribbon); await fill('User name', 'viewer', dialog); await fill('Display name', 'Vic Viewer', dialog); await fill('Temporary password', 'temporary pass 12', dialog); await shot('add-user')
@@ -69,7 +71,7 @@ await fill('User name', 'viewer'); await fill('Password', 'temporary pass 12'); 
 await fill('Current password', 'temporary pass 12', dialog); await fill('New password', 'quiet river passage 7', dialog); await fill('Confirm new password', 'quiet river passage 7', dialog); await shot('forced-change'); await click('Change password', dialog)
 await tree.getByRole('button', { name: 'Administration' }).click(); await tree.getByRole('button', { name: 'Administrative Users' }).click(); await page.getByRole('row', { name: /viewer/ }).waitFor()
 assert(await ribbon.getByRole('button', { name: 'Add User' }).isDisabled(), 'a read-only user must not be able to add users'); await shot('viewer')
-if (agent) { await page.getByRole('button', { name: /viewer ▾|Vic.* ▾/ }).click(); await page.getByRole('menuitem', { name: 'Sign out' }).click(); await limited({ page, tree, ribbon, dialog, fill, click, shot, collection: 'Windows 11 with Spooler' }) }
+if (agent) { await page.locator('.account').click(); await page.getByRole('menuitem', { name: 'Sign out' }).click(); await limited({ page, tree, ribbon, dialog, fill, click, shot, collection: 'Windows 11 with Spooler' }) }
 await page.emulateMedia({ colorScheme: 'dark' }); await shot('dark')
 assert.deepEqual(problems, [])
 await access({ browser, url, password, shots: SHOTS })

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api, Me, setSignedOutHandler } from './api'
+import { command, menuInPage } from './desktop'
 import { SetupWizard } from './SetupWizard'
-import { fetchSite, Shell } from './Shell'
+import { applyTheme, fetchSite, Shell } from './Shell'
 import { ChangePassword, SignIn } from './SignIn'
 import './styles.css'
 
@@ -16,6 +17,13 @@ function App() {
       setReady(true)
     } catch (e: any) { setError(e.message) }
   }, [])
+  // From here on the pages offer what the app's own menu has
+  useEffect(() => {
+    if (!state?.configured || !menuInPage()) return
+    command('menu')
+    const k = (e: KeyboardEvent) => { if (e.ctrlKey && e.key === 'o') { e.preventDefault(); command('connect') } }
+    addEventListener('keydown', k); return () => removeEventListener('keydown', k)
+  }, [state?.configured])
   useEffect(() => { setSignedOutHandler(() => setMe(null)); start() }, [start])
   const signOut = async () => { try { await api('POST', '/logout') } catch { /* the session has already ended */ } setMe(null) }
   if (error) return <div className="center"><div className="card notice"><header><img src="/icon.svg" alt="" width="28" height="28" /><h1>OpenSite Console</h1></header><p className="banner error" role="alert">{error}</p><footer><button className="primary" onClick={start}>Try again</button></footer></div></div>
@@ -25,4 +33,5 @@ function App() {
   if (me.mustChangePassword) return <div className="center"><ChangePassword forced onClose={() => { if (me.mustChangePassword) api('GET', '/me').then(m => m.mustChangePassword ? signOut() : setMe(m)).catch(() => setMe(null)) }} onChanged={() => {}} /></div>
   return <Shell key={me.id} me={me} site={site} signOut={signOut} reloadSite={() => fetchSite().then(setSite)} />
 }
+applyTheme()
 createRoot(document.getElementById('root')!).render(<App />)

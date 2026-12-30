@@ -354,6 +354,13 @@ How far this is proven: a complete installation from PXE took 2 hours 25 minutes
 Windows was run again, from a saved disk. A complete run with the final version, real hardware, joining a domain and signing in to the new Windows are still open.
 If the agent did not start at all during the first start, nothing recovered the installation; see 0.9.0.
 
+### 0.10.0
+
+The console got a new layout: workspaces in the top bar, actions in one row (the rest under **More**), details beside the list on wide screens and below it on others,
+columns that follow the window or can be chosen and resized, a light or dark theme by choice, and dialogs that never get higher than the window. The desktop app fits the screen,
+remembers its size and zoom, and leaves its menu to the page. `tests/e2e/layout.mjs` checks seven window sizes and needs no site.
+**Not run on this version:** the complete browser test with a real site and database (`tests/e2e/run-local.sh`), because its lab was removed. Its helpers were adapted.
+
 ### 0.9.1
 
 Fixed: when choosing a domain group or user, the list showed its first item as chosen although it was not, and a click on it did nothing. In the user list a search

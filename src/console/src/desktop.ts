@@ -17,3 +17,7 @@ export async function proof(): Promise<any> {
     app.postMessage({ type: 'sign', challenge })
   })
 }
+
+/** Newer versions of the app leave their menu to this page, which saves a row on the screen. An older one keeps its own. */
+export const menuInPage = () => inApp() && navigator.userAgent.includes('OpenSiteConsole/')
+export const command = (name: 'menu' | 'connect' | 'zoom-in' | 'zoom-out' | 'zoom-reset' | 'about') => { if (menuInPage()) host().postMessage({ type: 'command', name }) }

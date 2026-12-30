@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, Me } from './api'
-import { inApp, proof } from './desktop'
+import { command, inApp, menuInPage, proof } from './desktop'
 import { FormDialog, Text } from './ui'
 
 export const Wordmark = () => <span className="wordmark"><b>Open</b>Site</span>
@@ -17,6 +17,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: (me: Me) => void }) {
       <Text label="User name" value={u} onChange={setU} autoFocus autoComplete="username" /><Text label="Password" type="password" value={p} onChange={setP} autoComplete="current-password" />
       {error && <p className="banner error" role="alert">{error}</p>}
       <footer><button className="primary" disabled={busy || !u || !p}>{busy ? 'Signing in…' : 'Sign in'}</button></footer>
+      {menuInPage() && <button type="button" className="link" onClick={() => command('connect')}>Connect to another site…</button>}
     </form>}</div>
   )
 }

@@ -1,6 +1,6 @@
 import { ReactNode, useEffect, useState } from 'react'
 import { api, when } from './api'
-import { Dialog, Field, FormDialog, Select, Step, Text, WizardPages } from './ui'
+import { Dialog, Field, FormDialog, Select, Step, Text, WizardPages, Icon } from './ui'
 
 type Done = { onClose: () => void; onDone: () => void }
 const problem = (e: string) => e && <p className="banner error" role="alert">{e}</p>
@@ -27,7 +27,7 @@ export function ResourceExplorer({ device, onClose }: { device: any; onClose: ()
           <ul>{classes.map(x => <li key={x.id}><button type="button" className={'node' + (x.id === on ? ' on' : '')} aria-current={x.id === on || undefined} onClick={() => { setOn(x.id); setFind('') }}><span>{x.label}</span><small>{x.rows.length}</small></button></li>)}</ul>
           <section aria-label={c.label}>{!c.rows.length ? <p className="empty">{device.lastInventory ? 'Nothing was reported for this item.' : 'This device has not sent inventory yet.'}</p>
             : c.rows.length === 1 ? <dl className="props">{c.fields.map((f: any) => <div key={f.id}><dt>{f.label}</dt><dd>{show(f.type, c.rows[0][f.id]) || <i>Not reported</i>}</dd></div>)}</dl>
-              : <><div className="search"><input type="search" placeholder="Search" aria-label={`Search ${c.label}`} value={find} onChange={e => setFind(e.target.value)} /><span role="status">{rows.length} {rows.length === 1 ? 'item' : 'items'}</span></div>
+              : <><div className="bar"><div className="search"><Icon name="search" /><input type="search" placeholder="Search" aria-label={`Search ${c.label}`} value={find} onChange={e => setFind(e.target.value)} /></div><span className="count" role="status">{rows.length} {rows.length === 1 ? 'item' : 'items'}</span></div>
                 <div className="scroll"><table className="plain"><thead><tr>{c.fields.map((f: any) => <th key={f.id}>{f.label}</th>)}</tr></thead><tbody>{rows.map((r: any, i: number) => <tr key={i}>{c.fields.map((f: any) => <td key={f.id}>{show(f.type, r[f.id])}</td>)}</tr>)}</tbody></table></div></>}</section>
         </div>
       }}</Loaded>

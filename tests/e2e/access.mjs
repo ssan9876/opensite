@@ -15,7 +15,7 @@ const desktop = () => {
 
 export async function access({ browser, url, password, shots }) {
   const open = async app => { const c = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } }); if (app) await c.addInitScript(desktop); const p = await c.newPage(); p.setDefaultTimeout(15000); await p.goto(url); return p }
-  const page = await open(true), tree = page.locator('.nav'), ribbon = page.locator('.ribbon'), dialog = page.locator('dialog'), shot = (p, n) => p.screenshot({ path: `${shots}/access-${n}.png` })
+  const page = await open(true), tree = page.getByRole('navigation'), ribbon = page.locator('.ribbon'), dialog = page.locator('dialog'), shot = (p, n) => p.screenshot({ path: `${shots}/access-${n}.png` })
   const click = (n, r = page) => r.getByRole('button', { name: n, exact: true }).click()
   await page.getByLabel('User name', { exact: true }).fill('admin'); await page.getByLabel('Password', { exact: true }).fill(password); await click('Sign in')
   await click('Administration', tree); if (!(await tree.getByRole('button', { name: 'Consoles', exact: true }).isVisible())) await click('Security', tree)

@@ -11,6 +11,10 @@ public sealed class Settings
 
     public string LastServer { get; set; } = "";
     public Dictionary<string, string> TrustedCertificates { get; set; } = [];
+    /// <summary>Where the window was when it was last closed: left, top, width and height.</summary>
+    public int[]? Window { get; set; }
+    public bool Maximized { get; set; }
+    public double Zoom { get; set; } = 1;
 
     public static Settings Load()
     {

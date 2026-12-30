@@ -21,6 +21,7 @@ sealed class ConsoleWindow : Form
     readonly Settings _settings = Settings.Load();
     readonly WebView2 _web = new() { Dock = DockStyle.Fill };
     readonly string? _startAddress;
+    readonly MenuStrip _menu = new();
     Uri? _server;
     bool _asking;
 
@@ -29,11 +30,10 @@ sealed class ConsoleWindow : Form
         _startAddress = address;
         Text = "OpenSite Console";
         Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? Icon;
-        StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(LogicalToDeviceUnits(1280), LogicalToDeviceUnits(800));
-        MinimumSize = new Size(LogicalToDeviceUnits(800), LogicalToDeviceUnits(560));
+        MinimumSize = new Size(LogicalToDeviceUnits(520), LogicalToDeviceUnits(420));
+        Place();
 
-        var menu = new MenuStrip();
+        var menu = _menu;
         var file = new ToolStripMenuItem("&File");
         file.DropDownItems.Add(new ToolStripMenuItem("&Connect to Site...", null, (_, _) => Connect(null), Keys.Control | Keys.O));
         file.DropDownItems.Add("Change &Password...", null, (_, _) => Send("password"));
@@ -43,16 +43,44 @@ sealed class ConsoleWindow : Form
         var view = new ToolStripMenuItem("&View");
         view.DropDownItems.Add(new ToolStripMenuItem("&Refresh", null, (_, _) => Send("refresh")) { ShortcutKeyDisplayString = "F5" });
         view.DropDownItems.Add(new ToolStripSeparator());
-        view.DropDownItems.Add("Zoom &In", null, (_, _) => _web.ZoomFactor = Math.Min(3, _web.ZoomFactor + 0.1));
-        view.DropDownItems.Add("Zoom &Out", null, (_, _) => _web.ZoomFactor = Math.Max(0.5, _web.ZoomFactor - 0.1));
-        view.DropDownItems.Add("&Actual Size", null, (_, _) => _web.ZoomFactor = 1);
+        view.DropDownItems.Add("Zoom &In", null, (_, _) => Zoom(_web.ZoomFactor + 0.1));
+        view.DropDownItems.Add("Zoom &Out", null, (_, _) => Zoom(_web.ZoomFactor - 0.1));
+        view.DropDownItems.Add("&Actual Size", null, (_, _) => Zoom(1));
         var help = new ToolStripMenuItem("&Help");
-        help.DropDownItems.Add("&About OpenSite Console", null, (_, _) => { using var d = new AboutDialog(_server); d.ShowDialog(this); });
+        help.DropDownItems.Add("&About OpenSite Console", null, (_, _) => About());
         menu.Items.AddRange([file, view, help]);
         MainMenuStrip = menu;
         Brand.Menu(menu);
         Controls.Add(_web);
         Controls.Add(menu);
+    }
+
+    void About() { using var d = new AboutDialog(_server); d.ShowDialog(this); }
+
+    void Zoom(double factor) { _web.ZoomFactor = _settings.Zoom = Math.Round(Math.Clamp(factor, 0.5, 3), 1); _settings.Save(); }
+
+    /// <summary>Opens where it was closed. The first time, or if that screen is gone, it takes most of the main screen and never more than fits above the taskbar.</summary>
+    void Place()
+    {
+        StartPosition = FormStartPosition.Manual;
+        if (_settings.Window is [var x, var y, var w, var h] && Screen.AllScreens.Any(s => Rectangle.Intersect(s.WorkingArea, new(x, y, w, 40)) is { Width: > 100, Height: > 20 })) Bounds = new(x, y, w, h);
+        else
+        {
+            var area = Screen.PrimaryScreen!.WorkingArea;
+            var size = new Size(Math.Min(area.Width, Math.Max(LogicalToDeviceUnits(1280), area.Width * 85 / 100)), Math.Min(area.Height, Math.Max(LogicalToDeviceUnits(760), area.Height * 88 / 100)));
+            Bounds = new(new Point(area.X + (area.Width - size.Width) / 2, area.Y + (area.Height - size.Height) / 2), size);
+            if (size.Width > area.Width * 94 / 100) WindowState = FormWindowState.Maximized;
+        }
+        if (_settings.Maximized) WindowState = FormWindowState.Maximized;
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        base.OnFormClosing(e);
+        var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+        _settings.Window = [b.X, b.Y, b.Width, b.Height];
+        if (WindowState != FormWindowState.Minimized) _settings.Maximized = WindowState == FormWindowState.Maximized;
+        try { _settings.Save(); } catch (Exception x) when (x is IOException or UnauthorizedAccessException) { /* only the position is lost */ }
     }
 
     void Send(string command) { if (_server is not null) _web.CoreWebView2?.PostWebMessageAsString(command); }
@@ -74,12 +102,17 @@ sealed class ConsoleWindow : Form
         }
         var core = _web.CoreWebView2;
         core.Settings.AreDevToolsEnabled = false;
+        // Tells the console page that it may show this app's menu itself
+        core.Settings.UserAgent += " OpenSiteConsole/" + typeof(ConsoleWindow).Assembly.GetName().Version!.ToString(3);
+        _web.ZoomFactor = Math.Clamp(_settings.Zoom, 0.5, 3);
         core.Settings.IsStatusBarEnabled = false;
         core.Settings.IsPasswordAutosaveEnabled = false;
         core.Settings.AreBrowserAcceleratorKeysEnabled = false;
         core.ServerCertificateErrorDetected += OnCertificate;
         core.NavigationStarting += (_, n) => { if (!SameServer(n.Uri)) n.Cancel = true; };
         core.WebMessageReceived += OnMessage;
+        // Without the page, for example when the server is off, the menu is the only way to another site
+        core.NavigationCompleted += (_, n) => { if (!n.IsSuccess) _menu.Visible = true; };
         core.NewWindowRequested += (_, n) =>
         {
             n.Handled = true;
@@ -96,12 +129,28 @@ sealed class ConsoleWindow : Form
         try
         {
             using var m = System.Text.Json.JsonDocument.Parse(e.WebMessageAsJson);
-            if (m.RootElement is not { ValueKind: System.Text.Json.JsonValueKind.Object } o || !o.TryGetProperty("type", out var t) || t.ToString() != "sign" || !o.TryGetProperty("challenge", out var c)) return;
+            if (m.RootElement is not { ValueKind: System.Text.Json.JsonValueKind.Object } o || !o.TryGetProperty("type", out var t)) return;
+            if (t.ToString() == "command" && o.TryGetProperty("name", out var name)) { var n = name.ToString(); BeginInvoke(() => Run(n)); return; }
+            if (t.ToString() != "sign" || !o.TryGetProperty("challenge", out var c)) return;
             if (ConsoleKey.Prove(_server!, c.ToString()) is { } proof) _web.CoreWebView2.PostWebMessageAsJson(System.Text.Json.JsonSerializer.Serialize(proof));
         }
         catch (CryptographicException x)
         {
             MessageBox.Show(this, "Windows could not use the key of this console, so the site cannot recognise it.\n\n" + x.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    /// <summary>What the page's own menu can ask for. None of it changes anything on this computer without a dialog, apart from the zoom.</summary>
+    void Run(string command)
+    {
+        switch (command)
+        {
+            case "menu": _menu.Visible = false; break;
+            case "connect": Connect(null); break;
+            case "zoom-in": Zoom(_web.ZoomFactor + 0.1); break;
+            case "zoom-out": Zoom(_web.ZoomFactor - 0.1); break;
+            case "zoom-reset": Zoom(1); break;
+            case "about": About(); break;
         }
     }
 
