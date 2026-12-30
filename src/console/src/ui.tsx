@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 
 const paths: Record<string, string> = {
   devices: 'M2 3h12v8H2zM6 14h4M8 11v3', users: 'M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM2.5 14c.5-3 2.500-4 5.500-4s5 1 5.500 4', library: 'M2 3h4v11H2zM6 3h4v11H6zM10.500 4l3-1 2 10.500-3 .5z',
@@ -19,6 +19,13 @@ export function Field({ label, error, hint, children }: { label: string; error?:
 export const Text = ({ label, value, onChange, error, hint, type = 'text', ...rest }: { label: string; value: string; onChange: (v: string) => void; error?: string; hint?: string; type?: string; autoFocus?: boolean; autoComplete?: string; maxLength?: number; disabled?: boolean }) => (
   <Field label={label} error={error} hint={hint}>{id => <input id={id} type={type} value={value} onChange={e => onChange(e.target.value)} aria-invalid={!!error} spellCheck={false} {...rest} />}</Field>
 )
+
+/** A list to choose one item from. A browser list shows its first item as chosen when nothing is, and then a click on it does nothing; this one shows no choice until there is one. */
+export function ListBox({ label, value, onChange, options, size = 7 }: { label: string; value: string; onChange: (v: string) => void; options: [string, string][]; size?: number }) {
+  const list = useRef<HTMLSelectElement>(null)
+  useLayoutEffect(() => { if (list.current && !options.some(o => o[0] === value)) list.current.selectedIndex = -1 })
+  return <Field label={label}>{id => <select id={id} ref={list} size={size} value={value} onChange={e => onChange(e.target.value)}>{options.map(([v, text]) => <option key={v} value={v}>{text}</option>)}</select>}</Field>
+}
 
 export const Select = ({ label, value, onChange, options, error, hint }: { label: string; value: string; onChange: (v: string) => void; options: [string, string][]; error?: string; hint?: string }) => (
   <Field label={label} error={error} hint={hint}>{id => <select id={id} value={value} onChange={e => onChange(e.target.value)}>{options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>}</Field>

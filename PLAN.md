@@ -354,6 +354,11 @@ How far this is proven: a complete installation from PXE took 2 hours 25 minutes
 Windows was run again, from a saved disk. A complete run with the final version, real hardware, joining a domain and signing in to the new Windows are still open.
 If the agent did not start at all during the first start, nothing recovered the installation; see 0.9.0.
 
+### 0.9.1
+
+Fixed: when choosing a domain group or user, the list showed its first item as chosen although it was not, and a click on it did nothing. In the user list a search
+could also hide the chosen user while another one looked chosen. Tested by `tests/e2e/lists.mjs`, which needs no site.
+
 ### 0.9.0
 
 Built: Windows updates (rings, approvals, deadlines); software for the signed-in user; older versions of images; selecting several items at once; steps for network settings,

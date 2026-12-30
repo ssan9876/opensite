@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api } from './api'
-import { Dialog, Field, FormDialog, Select, Step, Text, WizardPages } from './ui'
+import { Dialog, Field, FormDialog, ListBox, Select, Step, Text, WizardPages } from './ui'
 
 interface Role { id: number; name: string; description: string }
 export const useRoles = () => { const [r, set] = useState<Role[]>([]); useEffect(() => { api('GET', '/roles').then(set).catch(() => {}) }, []); return r }
@@ -21,11 +21,11 @@ export function AddUserWizard({ onClose, onDone }: { onClose: () => void; onDone
   const [people, setPeople] = useState<any[]>([]), [source, setSource] = useState('local'), [person, setPerson] = useState(''), [find, setFind] = useState('')
   useEffect(() => { api('GET', '/users').then(setPeople).catch(() => {}) }, [])
   const set = (k: keyof typeof f) => (v: string) => { setF({ ...f, [k]: v }); setError('') }
-  const domain = source === 'domain', who = people.find(p => String(p.id) === person), matches = people.filter(p => `${p.userName} ${p.displayName}`.toLowerCase().includes(find.trim().toLowerCase())).slice(0, 200)
+  const domain = source === 'domain', matches = people.filter(p => `${p.userName} ${p.displayName}`.toLowerCase().includes(find.trim().toLowerCase())).slice(0, 200), who = matches.find(p => String(p.id) === person)
   const err = error && <p className="banner error" role="alert">{error}</p>
   const steps: Step[] = [
     { title: 'General', leave: () => { if (domain) { setError(who ? '' : 'Choose a user.'); return !!who } const ok = !!f.userName.trim() && f.password.length >= 12; setError(ok ? '' : 'Enter a user name and a password of at least 12 characters.'); return ok },
-      body: <>{people.length > 0 && <Select label="Account" value={source} onChange={v => { setSource(v); setError('') }} options={[['local', 'New local account'], ['domain', 'Active Directory user']]} />}{domain ? <><Text label="Find" type="search" value={find} onChange={setFind} /><Field label="User">{id => <select id={id} size={8} value={person} onChange={e => { setPerson(e.target.value); setError('') }}>{matches.map(p => <option key={p.id} value={p.id}>{p.userName}{p.displayName && ` (${p.displayName})`}</option>)}</select>}</Field></> : <><Text label="User name" value={f.userName} onChange={set('userName')} autoComplete="off" /><Text label="Display name" value={f.displayName} onChange={set('displayName')} /><Text label="Temporary password" type="password" value={f.password} onChange={set('password')} autoComplete="new-password" hint="At least 12 characters. The user must change it at first sign-in." /></>}{err}</> },
+      body: <>{people.length > 0 && <Select label="Account" value={source} onChange={v => { setSource(v); setError('') }} options={[['local', 'New local account'], ['domain', 'Active Directory user']]} />}{domain ? <><Text label="Find" type="search" value={find} onChange={setFind} /><ListBox label="User" size={8} value={person} onChange={v => { setPerson(v); setError('') }} options={matches.map(p => [String(p.id), p.userName + (p.displayName ? ` (${p.displayName})` : '')])} /></> : <><Text label="User name" value={f.userName} onChange={set('userName')} autoComplete="off" /><Text label="Display name" value={f.displayName} onChange={set('displayName')} /><Text label="Temporary password" type="password" value={f.password} onChange={set('password')} autoComplete="new-password" hint="At least 12 characters. The user must change it at first sign-in." /></>}{err}</> },
     { title: 'Security roles', leave: () => { setError(ids.length ? '' : 'Select at least one security role.'); return !!ids.length }, body: <><RolePicker roles={roles} value={ids} onChange={v => { setIds(v); setError('') }} />{err}</> },
     { title: 'Limits', leave: () => { const ok = !limits || limits.length > 0; setError(ok ? '' : 'Choose at least one collection.'); return ok }, body: <><LimitPicker value={limits} onChange={v => { setLimits(v); setError('') }} />{err}</> },
     { title: 'Summary', next: 'Create', leave: async () => { try { await api('POST', '/admin-users', { ...(domain ? { directoryUserId: who.id } : f), enabled: true, roleIds: ids, collectionIds: limits ?? [] }); onDone(); return true } catch (e: any) { setError(e.message); return false } },

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api } from './api'
 import { LimitPicker, RolePicker, useRoles } from './security'
-import { Dialog, Field, FormDialog, Select, Step, Text, WizardPages } from './ui'
+import { Dialog, Field, FormDialog, ListBox, Select, Step, Text, WizardPages } from './ui'
 
 export function AddGroupWizard({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const roles = useRoles(), [domains, setDomains] = useState<any[] | null>(null), [domain, setDomain] = useState(''), [find, setFind] = useState(''), [found, setFound] = useState<any[] | null>(null), [guid, setGuid] = useState(''), [busy, setBusy] = useState(false)
@@ -13,7 +13,7 @@ export function AddGroupWizard({ onClose, onDone }: { onClose: () => void; onDon
     { title: 'Group', leave: () => { setError(group ? '' : 'Find and choose a group.'); return !!group }, body: domains && !domains.length ? <><p className="banner">No domain allows console sign-in yet. Connect one under Active Directory Domains, and turn on console sign-in in its properties.</p>{err}</> : <>
       {domains && domains.length > 1 && <Select label="Domain" value={domain} onChange={v => { setDomain(v); setFound(null); setGuid('') }} options={domains.map(d => [String(d.id), d.dnsName])} />}
       <Text label="Group name" type="search" value={find} onChange={setFind} hint="Part of the name is enough." autoFocus /><div className="line end"><button type="button" disabled={busy || find.trim().length < 2} onClick={search}>{busy ? 'Searching…' : 'Find groups'}</button></div>
-      {found && (found.length ? <Field label="Group">{id => <select id={id} size={7} value={guid} onChange={e => { setGuid(e.target.value); setError('') }}>{found.map(g => <option key={g.guid} value={g.guid}>{g.name}{g.description && ` (${g.description})`}</option>)}</select>}</Field> : <p className="hint">No security group has this in its name.</p>)}{err}</> },
+      {found && (found.length ? <ListBox label="Group" value={guid} onChange={v => { setGuid(v); setError('') }} options={found.map(g => [g.guid, g.name + (g.description ? ` (${g.description})` : '')])} /> : <p className="hint">No security group has this in its name.</p>)}{err}</> },
     { title: 'Security roles', leave: () => { setError(ids.length ? '' : 'Select at least one security role.'); return !!ids.length }, body: <><RolePicker roles={roles} value={ids} onChange={v => { setIds(v); setError('') }} />{err}</> },
     { title: 'Limits', leave: () => { const ok = !limits || limits.length > 0; setError(ok ? '' : 'Choose at least one collection.'); return ok }, body: <><LimitPicker value={limits} onChange={v => { setLimits(v); setError('') }} />{err}</> },
     { title: 'Summary', next: 'Create', leave: async () => { try { await api('POST', '/admin-groups', { directoryId: Number(domain), guid, roleIds: ids, collectionIds: limits ?? [] }); onDone(); return true } catch (e: any) { setError(e.message); return false } },
