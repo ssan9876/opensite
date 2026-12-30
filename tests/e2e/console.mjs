@@ -24,7 +24,7 @@ const shot = name => page.screenshot({ path: `${SHOTS}/${String(++n).padStart(2,
 const fill = (label, v, root = page) => root.getByLabel(label, { exact: true }).fill(v)
 const ribbon = page.getByRole('toolbar', { name: 'Actions' })
 // An action that does not fit in the row is in the menu at its end
-const click = async (name, root = page) => { const b = root.getByRole('button', { name, exact: true }); if (root === ribbon && !(await b.isVisible()) && await ribbon.getByRole('button', { name: 'More', exact: true }).isVisible()) { await ribbon.getByRole('button', { name: 'More', exact: true }).click(); return page.getByRole('menuitem', { name, exact: true }).click() } return b.click() }
+const click = async (name, root = page) => { const b = root.getByRole('button', { name, exact: true }); if (root === ribbon && !(await b.isVisible()) && await ribbon.getByRole('button', { name: 'More', exact: true }).isVisible()) { await ribbon.getByRole('button', { name: 'More', exact: true }).click(); return page.getByRole('menuitem', { name, exact: true }).click() } await b.click(); if (name === 'Next >') await page.waitForTimeout(200) } // a second click on the same page of a wizard would be lost
 const heading = name => page.getByRole('heading', { name, exact: true }).waitFor()
 
 await page.goto(url)
