@@ -95,6 +95,7 @@ public sealed class RunnerTests
     [Fact]
     public void An_image_keeps_its_own_setup_script()
     {
+        if (!OperatingSystem.IsWindows()) return; // the agent only runs on Windows and uses its paths
         var drive = Path.Combine(Path.GetTempPath(), "opensite-" + Guid.NewGuid().ToString("N"));
         var scripts = Path.Combine(drive, "Windows", "Setup", "Scripts");
         var file = Path.Combine(scripts, "SetupComplete.cmd");

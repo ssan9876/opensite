@@ -27,6 +27,7 @@ public static class UploadApi
             var name = SafeName(r.Name);
             if (r.Size < 0 || !Time(r.Modified, out var modified)) return Bad("The size or date of the upload is not valid.");
             if (r.File is not null && Manifest.PathProblem(r.File) is { } bad) return Bad($"\"{r.File}\" {bad}.");
+            PrivateFiles.CreateFolder(library.SourceFolder); // Linux tells the free space only of a folder that exists
             long there = 0;
             for (var n = 1; n < 1000; n++)
             {
