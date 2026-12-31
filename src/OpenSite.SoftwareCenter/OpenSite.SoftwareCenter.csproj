@@ -12,8 +12,7 @@
     <ApplicationIcon>icon.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <DebugType>none</DebugType>
-    <Description>Software Center</Description>
-    <Product>OpenSite</Product>
+    <AssemblyTitle>Software Center</AssemblyTitle>
     <GenerateSupportedRuntime>false</GenerateSupportedRuntime>
   </PropertyGroup>
   <ItemGroup>

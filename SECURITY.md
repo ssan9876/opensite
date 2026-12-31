@@ -30,6 +30,6 @@ Automatic tests cover permissions, limits, file names, signatures and certificat
 - **Network boot.** The first steps are unencrypted by their nature. Use a separate network for installations if you do not trust yours.
 - **A computer during its installation** can read the passwords in its task sequence. Use an account for joining the domain that can do nothing else.
 - **A distribution point** can read the content stored on it. Do not put secrets in packages.
-- **Unsigned programs.** The Windows files have no publisher signature. Compare the checksums of a release.
+- **Unsigned programs.** The Windows files have no publisher signature. Compare the checksums of a release. See the [code signing policy](docs/CODE-SIGNING.md).
 
 The [checklist for real use](docs/ADMIN.md#before-you-rely-on-it) lists the settings that matter.

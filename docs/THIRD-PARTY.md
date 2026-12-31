@@ -10,6 +10,7 @@ makers and checks their SHA-256. They are separate programs; OpenSite is not lin
 | `wimboot` | wimboot 2.9.0 | GPL-2.0-or-later | https://github.com/ipxe/wimboot/tree/v2.9.0 |
 
 Libraries inside the server: .NET and ASP.NET Core (MIT), Npgsql (PostgreSQL licence), Dapper (Apache-2.0), LTRData.DiscUtils (MIT, reads ISO files),
-React (MIT). The build files list the rest.
+Novell.Directory.Ldap.NETStandard (MIT), SSH.NET (MIT), BouncyCastle (MIT), React (MIT). The console program also contains the Microsoft Edge WebView2 SDK
+(BSD-3-Clause, Copyright (C) Microsoft Corporation). The build files list the rest.
 
 **Not included:** Windows, Windows PE and anything else from Microsoft's installation media. You supply those under your own licences.

@@ -69,9 +69,30 @@ public static class WindowsInstaller
                 catch (Exception e) when (e is Win32Exception or InvalidOperationException) { }
     }
 
-    public static int Install(bool openBrowser)
+    static bool Confirm()
     {
-        if (Relaunch(openBrowser ? "install" : "install --quiet") is { } code) return code;
+        Console.WriteLine($"""
+            OpenSite site server {Info.Version}
+
+            This changes the following on this computer:
+              - copies the program to {Target}
+              - adds the Windows service "OpenSite Site Server", which starts with Windows
+              - opens TCP ports {DataDirectory.DefaultPort} and 8646 and UDP ports 67, 69 and 4011 for it in Windows Firewall (domain and private networks)
+            If it is already installed, it is stopped and replaced by this version. Make a backup first.
+
+            To remove it later: "{Target}" uninstall
+            Privacy: nothing is sent to the makers of OpenSite.
+
+            """);
+        Console.Write("Install now? [y/N] ");
+        return Console.ReadLine()?.Trim().ToLowerInvariant() is "y" or "yes";
+    }
+
+    /// <param name="confirmed">The person already agreed, before Windows asked for administrator rights.</param>
+    public static int Install(bool openBrowser, bool confirmed)
+    {
+        if (openBrowser && !confirmed && !Confirm()) { Console.WriteLine("Nothing was changed. To install without this question, use: install --quiet"); return 1; }
+        if (Relaunch(openBrowser ? "install --confirmed" : "install --quiet") is { } code) return code;
         CheckDataFolder();
         var upgrade = Run("sc.exe", "query", Service) == 0;
         if (upgrade) { Console.WriteLine("Stopping the current version..."); StopService(); }

@@ -6,6 +6,7 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <AssemblyName>OpenSiteConsole</AssemblyName>
     <RootNamespace>OpenSite.Desktop</RootNamespace>
+    <AssemblyTitle>OpenSite Console</AssemblyTitle>
     <ApplicationIcon>../OpenSite.Server/icon.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
   </PropertyGroup>

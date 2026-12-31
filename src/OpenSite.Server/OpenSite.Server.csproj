@@ -3,6 +3,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>opensite-server</AssemblyName>
     <RootNamespace>OpenSite.Server</RootNamespace>
+    <AssemblyTitle>OpenSite Site Server</AssemblyTitle>
     <ApplicationIcon>icon.ico</ApplicationIcon>
     <InvariantGlobalization>true</InvariantGlobalization>
     <GenerateEmbeddedFilesManifest>true</GenerateEmbeddedFilesManifest>

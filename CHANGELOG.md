@@ -18,6 +18,8 @@ The newest version comes first. Read [Upgrade](docs/ADMIN.md#upgrade) before you
 - `/healthz` tells monitoring tools whether the site works.
 - New guides: getting started, architecture, development, security.
 - Packages can be built by GitHub, with checksums.
+- The Windows setup says what it changes and asks before it installs. For scripts there is `install --quiet`.
+- All programs show the same product name and version in their file details. New pages: privacy, code signing policy.
 
 ## 0.10.0
 
