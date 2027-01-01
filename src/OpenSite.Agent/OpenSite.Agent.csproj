@@ -21,7 +21,7 @@
   <ItemGroup>
     <!-- Built first by packaging/build.sh. Development builds work without it. -->
     <EmbeddedResource Include="center/OpenSiteSoftwareCenter.exe" LogicalName="center.exe" Condition="Exists('center/OpenSiteSoftwareCenter.exe')" />
-    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.0" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="11.0.1" />
     <ProjectReference Include="../OpenSite.Protocol/OpenSite.Protocol.csproj" />
   </ItemGroup>
 </Project>
